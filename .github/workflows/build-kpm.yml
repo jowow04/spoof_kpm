@@ -19,10 +19,14 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y build-essential gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
         
-    - name: Clone KernelPatch Header
+    - name: Clone KernelPatch Header & Submodules
       run: |
-        # Clone repositori KernelPatch dengan cara yang lebih aman
+        # 1. Clone repositori utama
         git clone --depth=1 https://github.com/bmax121/KernelPatch.git ../KernelPatch
+        # 2. Masuk ke folder dan unduh submodule (file header linux)
+        cd ../KernelPatch
+        git submodule update --init --recursive
+        cd ${{ github.workspace }}
         
     - name: Build KPM
       run: |
