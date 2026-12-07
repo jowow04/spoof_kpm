@@ -1,3 +1,6 @@
+// Tambahkan baris ini agar compiler tahu ini modul KPM
+#define __KPM__
+
 #include <compiler.h>
 #include <kpmodule.h>
 #include <hook.h>
@@ -23,9 +26,7 @@
 #define __NR_uname 160
 #endif
 
-// ==========================================
-// DEKLARASI MENGGUNAKAN hook_fargs_t
-// ==========================================
+// Deklarasi fungsi hook
 static void before_openat(hook_fargs_t *args, void *udata);
 static void after_read(hook_fargs_t *args, void *udata);
 static void after_uname(hook_fargs_t *args, void *udata);
@@ -61,9 +62,6 @@ static bool is_target_app(void) {
     return (target_uid != -1 && current->cred->uid.val == target_uid);
 }
 
-// ==========================================
-// IMPLEMENTASI HOOK (Menggunakan hook_fargs_t)
-// ==========================================
 static void before_openat(hook_fargs_t *args, void *udata) {
     if (!is_target_app()) return;
     const char __user *filename = (const char __user *)syscall_argn(args, 1);
@@ -108,9 +106,6 @@ static void after_uname(hook_fargs_t *args, void *udata) {
     }
 }
 
-// ==========================================
-// INIT & EXIT
-// ==========================================
 static long spoof_init(const char *args, const char *event, void *reserved) {
     printk("kpm-spoofer: Initializing...\n");
     build_fake_prop();
@@ -127,7 +122,6 @@ static long spoof_init(const char *args, const char *event, void *reserved) {
 static long spoof_exit(void *reserved) {
     printk("kpm-spoofer: Unloading...\n");
     
-    // Melepas hook dengan unhook_syscalln
     unhook_syscalln(__NR_openat, before_openat, 0);
     unhook_syscalln(__NR_read, 0, after_read);
     unhook_syscalln(__NR_pread64, 0, after_read);
