@@ -1,0 +1,36 @@
+name: Build KPM
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+        
+    - name: Clone KernelPatch Header
+      run: |
+        # Clone repositori KernelPatch (hanya butuh foldernya)
+        git clone --depth=1 https://github.com/bmax121/KernelPatch.git ../KernelPatch
+        
+    - name: Build KPM
+      run: |
+        # Compile modul KPM
+        make
+        
+    - name: Upload KPM artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: kpm-spoofer
+        path: spoof_kpm.kpm
