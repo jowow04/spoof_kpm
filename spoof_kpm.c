@@ -1,10 +1,8 @@
-// Tambahkan baris ini agar compiler tahu ini modul KPM
-#define __KPM__
-
 #include <compiler.h>
 #include <kpmodule.h>
 #include <hook.h>
 #include <kallsyms.h>
+#include <kputils.h> // Header penting untuk copy_to_user
 #include <linux/printk.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
@@ -68,7 +66,7 @@ static void before_openat(hook_fargs_t *args, void *udata) {
     char kfilename[256];
     if (compat_strncpy_from_user(kfilename, filename, sizeof(kfilename)) > 0) {
         if (strstr(kfilename, "build.prop")) {
-            printk("kpm-spoofer: TikTok membuka build.prop!\n");
+            pr_info("kpm-spoofer: TikTok membuka build.prop!\n");
         }
     }
 }
@@ -107,27 +105,28 @@ static void after_uname(hook_fargs_t *args, void *udata) {
 }
 
 static long spoof_init(const char *args, const char *event, void *reserved) {
-    printk("kpm-spoofer: Initializing...\n");
+    pr_info("kpm-spoofer: Initializing...\n");
     build_fake_prop();
 
-    hook_syscalln(__NR_openat, 4, before_openat, 0, 0);
-    hook_syscalln(__NR_read, 3, 0, after_read, 0);
-    hook_syscalln(__NR_pread64, 4, 0, after_read, 0);
-    hook_syscalln(__NR_uname, 1, 0, after_uname, 0);
+    // Menggunakan API fp_hook_syscalln
+    fp_hook_syscalln(__NR_openat, 4, before_openat, 0, 0);
+    fp_hook_syscalln(__NR_read, 3, 0, after_read, 0);
+    fp_hook_syscalln(__NR_pread64, 4, 0, after_read, 0);
+    fp_hook_syscalln(__NR_uname, 1, 0, after_uname, 0);
 
-    printk("kpm-spoofer: Loaded successfully.\n");
+    pr_info("kpm-spoofer: Loaded successfully.\n");
     return 0;
 }
 
 static long spoof_exit(void *reserved) {
-    printk("kpm-spoofer: Unloading...\n");
+    pr_info("kpm-spoofer: Unloading...\n");
     
     unhook_syscalln(__NR_openat, before_openat, 0);
     unhook_syscalln(__NR_read, 0, after_read);
     unhook_syscalln(__NR_pread64, 0, after_read);
     unhook_syscalln(__NR_uname, 0, after_uname);
 
-    printk("kpm-spoofer: Unloaded.\n");
+    pr_info("kpm-spoofer: Unloaded.\n");
     return 0;
 }
 
