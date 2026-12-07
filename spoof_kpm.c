@@ -1,4 +1,3 @@
-// spoof_kpm.c
 #include <compiler.h>
 #include <kpmodule.h>
 #include <hook.h>
@@ -8,6 +7,21 @@
 #include <linux/uaccess.h>
 #include <linux/cred.h>
 #include <linux/sched.h>
+#include <stddef.h> // FIX: Untuk mendefinisikan NULL
+
+// FIX: Definisi manual nomor syscall ARM64 jika header tidak terbaca
+#ifndef __NR_openat
+#define __NR_openat 56
+#endif
+#ifndef __NR_read
+#define __NR_read 63
+#endif
+#ifndef __NR_pread64
+#define __NR_pread64 67
+#endif
+#ifndef __NR_uname
+#define __NR_uname 160
+#endif
 
 // ==========================================
 // METADATA MODUL (Wajib untuk KPM)
@@ -19,7 +33,7 @@ KPM_AUTHOR("Whyred Hacker");
 KPM_DESCRIPTION("Kernel-level build.prop & uname spoofer for specific UID");
 
 // ==========================================
-// KONFIGURASI PROFIL (Bisa diubah via init args)
+// KONFIGURASI PROFIL
 // ==========================================
 static int target_uid = -1;
 static char fake_brand[32] = "TECNO";
@@ -28,18 +42,21 @@ static char fake_android[8] = "12";
 static char fake_kernel[64] = "4.19.191-perf";
 static char fake_fingerprint[256] = "TECNO/TECNO-KI5/TECNO:12/SP1A.210812.016/220512V34:user/release-keys";
 
-// Buffer untuk menyimpan file build.prop palsu
 static char fake_build_prop[2048] = {0};
 static size_t fake_prop_len = 0;
+
+// ==========================================
+// FORWARD DECLARATIONS (FIX: Agar dikenali fungsi init)
+// ==========================================
+static void before_openat(hook_fargs4_t *args, void *udata);
+static void after_read(hook_fargs3_t *args, void *udata);
+static void after_uname(hook_fargs1_t *args, void *udata);
 
 // ==========================================
 // FUNGSI PEMBANTU
 // ==========================================
 static void build_fake_prop(void) {
-    // Membersihkan buffer
     memset(fake_build_prop, 0, sizeof(fake_build_prop));
-    
-    // Membangun konten build.prop palsu
     snprintf(fake_build_prop, sizeof(fake_build_prop),
         "ro.product.brand=%s\n"
         "ro.product.model=%s\n"
@@ -47,11 +64,9 @@ static void build_fake_prop(void) {
         "ro.build.version.release=%s\n"
         "ro.build.fingerprint=%s\n",
         fake_brand, fake_model, fake_brand, fake_android, fake_fingerprint);
-        
     fake_prop_len = strlen(fake_build_prop);
 }
 
-// Cek apakah proses saat ini adalah target (TikTok)
 static bool is_target_app(void) {
     return (target_uid != -1 && current_uid().val == target_uid);
 }
@@ -59,27 +74,19 @@ static bool is_target_app(void) {
 // ==========================================
 // SYS CALL HOOKS
 // ==========================================
-
-// --- 1. HOOK OPENAT (Syscall 56) ---
-// Menandai jika proses target membuka file build.prop
 static void before_openat(hook_fargs4_t *args, void *udata) {
     if (!is_target_app()) return;
 
     const char __user *filename = (const char __user *)syscall_argn(args, 1);
     char kfilename[256];
     
-    // Salin nama file dari userspace ke kernel space
     if (compat_strncpy_from_user(kfilename, filename, sizeof(kfilename)) > 0) {
         if (strstr(kfilename, "build.prop")) {
-            // Tandai bahwa openat ini berhasil (jika return >= 0)
-            // Kita tidak perlu mengubah apa pun di sini, hanya memastikan hook read nanti aktif
             pr_info("kpm-spoofer: TikTok membuka build.prop!\n");
         }
     }
 }
 
-// --- 2. HOOK READ (Syscall 63) & PREAD64 (Syscall 67) ---
-// Menyuntikkan data palsu saat file dibaca
 static void after_read(hook_fargs3_t *args, void *udata) {
     if (!is_target_app() || args->ret < 0) return;
 
@@ -87,39 +94,32 @@ static void after_read(hook_fargs3_t *args, void *udata) {
     char __user *buf = (char __user *)syscall_argn(args, 1);
     size_t count = (size_t)syscall_argn(args, 2);
 
-    // Dapatkan struktur file dari file descriptor
     struct fd f = fdget(fd);
     if (f.file) {
-        // Cek apakah file yang sedang dibaca adalah build.prop
         if (strstr(f.file->f_path.dentry->d_name.name, "build.prop")) {
-            loff_t offset = f.file->f_pos - args->ret; // Hitung offset awal sebelum read
+            loff_t offset = f.file->f_pos - args->ret; 
             if (offset < 0) offset = 0;
 
-            // Jika masih dalam jangkauan data palsu, timpa buffer userspace
             if (offset < fake_prop_len) {
                 size_t available = fake_prop_len - offset;
                 if (count > available) count = available;
 
-                // Overwrite data asli dengan data palsu
                 if (compat_copy_to_user(buf, fake_build_prop + offset, count) == 0) {
-                    args->ret = count; // Ubah return value agar sesuai dengan jumlah data palsu
+                    args->ret = count; 
                 }
             } else {
-                args->ret = 0; // EOF
+                args->ret = 0; 
             }
         }
         fdput(f);
     }
 }
 
-// --- 3. HOOK UNAME (Syscall 160) ---
-// Memalsukan versi kernel
 static void after_uname(hook_fargs1_t *args, void *udata) {
     if (!is_target_app() || args->ret != 0) return;
 
     struct new_utsname __user *name = (struct new_utsname __user *)syscall_argn(args, 0);
     if (name) {
-        // Timpa field release dengan versi kernel palsu
         compat_copy_to_user(name->release, fake_kernel, strlen(fake_kernel) + 1);
     }
 }
@@ -127,42 +127,16 @@ static void after_uname(hook_fargs1_t *args, void *udata) {
 // ==========================================
 // LIFECYCLE CALLBACKS
 // ==========================================
-
 static long spoof_init(const char *args, const char *event, void *reserved) {
     pr_info("kpm-spoofer: Initializing...\n");
     
-    // Parsing arguments (format: "uid=10270 brand=TECNO model=TECNO_SPARK_10 ...")
-    // Untuk sederhananya, kita bisa hardcode atau parse manual
-    if (args && strlen(args) > 0) {
-        // (Logika parsing argumen bisa ditambahkan di sini)
-        pr_info("kpm-spoofer: Args: %s\n", args);
-    }
-
-    // Bangun file build.prop palsu di memori
     build_fake_prop();
 
-    // Daftarkan hooks
-    hook_err_t err;
-    
-    // Hook openat
-    err = fp_hook_syscalln(__NR_openat, 4, before_openat, NULL, NULL);
-    if (err) pr_err("kpm-spoofer: Failed to hook openat, err: %d\n", err);
-
-    // Hook read
-    err = fp_hook_syscalln(__NR_read, 3, NULL, after_read, NULL);
-    if (err) pr_err("kpm-spoofer: Failed to hook read, err: %d\n", err);
-
-    // Hook pread64 (jika ada)
-    #ifdef __NR_pread64
-    err = fp_hook_syscalln(__NR_pread64, 4, NULL, after_read, NULL);
-    if (err) pr_err("kpm-spoofer: Failed to hook pread64, err: %d\n", err);
-    #endif
-
-    // Hook uname (newuname)
-    #ifdef __NR_uname
-    err = fp_hook_syscalln(__NR_uname, 1, NULL, after_uname, NULL);
-    if (err) pr_err("kpm-spoofer: Failed to hook uname, err: %d\n", err);
-    #endif
+    // FIX: Menggunakan hook_syscalln (API standar KPM)
+    hook_syscalln(__NR_openat, 4, before_openat, NULL, NULL);
+    hook_syscalln(__NR_read, 3, NULL, after_read, NULL);
+    hook_syscalln(__NR_pread64, 4, NULL, after_read, NULL);
+    hook_syscalln(__NR_uname, 1, NULL, after_uname, NULL);
 
     pr_info("kpm-spoofer: Loaded successfully.\n");
     return 0;
@@ -171,15 +145,11 @@ static long spoof_init(const char *args, const char *event, void *reserved) {
 static long spoof_exit(void *reserved) {
     pr_info("kpm-spoofer: Unloading...\n");
     
-    // Lepas semua hooks
-    fp_unhook_syscalln(__NR_openat, before_openat, NULL);
-    fp_unhook_syscalln(__NR_read, NULL, after_read);
-    #ifdef __NR_pread64
-    fp_unhook_syscalln(__NR_pread64, NULL, after_read);
-    #endif
-    #ifdef __NR_uname
-    fp_unhook_syscalln(__NR_uname, NULL, after_uname);
-    #endif
+    // FIX: Menggunakan hook_unwrap untuk melepas hook
+    hook_unwrap(__NR_openat, before_openat, NULL);
+    hook_unwrap(__NR_read, NULL, after_read);
+    hook_unwrap(__NR_pread64, NULL, after_read);
+    hook_unwrap(__NR_uname, NULL, after_uname);
 
     pr_info("kpm-spoofer: Unloaded.\n");
     return 0;
