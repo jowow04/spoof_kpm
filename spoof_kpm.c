@@ -23,18 +23,12 @@
 #define __NR_uname 160
 #endif
 
-// Jaga-jaga jika macro tidak terbaca, kita definisikan manual
-#ifndef KPM_INIT
-#define KPM_INIT(f) __attribute__((section(".kpm.init"))) long (*__kpm_init_func)(const char *, const char *, void *) = f;
-#endif
-#ifndef KPM_EXIT
-#define KPM_EXIT(f) __attribute__((section(".kpm.exit"))) long (*__kpm_exit_func)(void *) = f;
-#endif
-
-// DEKLARASI FUNGSI HOOK DI PALING ATAS (Wajib)
-static void before_openat(hook_fargs_t *args, void *udata);
-static void after_read(hook_fargs_t *args, void *udata);
-static void after_uname(hook_fargs_t *args, void *udata);
+// ==========================================
+// 1. DEKLARASI FUNGSI (Tipe data sudah disesuaikan)
+// ==========================================
+static void before_openat(hook_fargs4_t *args, void *udata);
+static void after_read(hook_fargs3_t *args, void *udata);
+static void after_uname(hook_fargs1_t *args, void *udata);
 
 KPM_NAME("kpm-spoofer");
 KPM_VERSION("1.0.0");
@@ -64,10 +58,14 @@ static void build_fake_prop(void) {
 }
 
 static bool is_target_app(void) {
-    return (target_uid != -1 && current_uid().val == target_uid);
+    // Menggunakan struct cred langsung agar kompatibel
+    return (target_uid != -1 && current->cred->uid.val == target_uid);
 }
 
-static void before_openat(hook_fargs_t *args, void *udata) {
+// ==========================================
+// 2. IMPLEMENTASI HOOK (Tipe data disamakan)
+// ==========================================
+static void before_openat(hook_fargs4_t *args, void *udata) {
     if (!is_target_app()) return;
     const char __user *filename = (const char __user *)syscall_argn(args, 1);
     char kfilename[256];
@@ -78,7 +76,7 @@ static void before_openat(hook_fargs_t *args, void *udata) {
     }
 }
 
-static void after_read(hook_fargs_t *args, void *udata) {
+static void after_read(hook_fargs3_t *args, void *udata) {
     if (!is_target_app() || args->ret < 0) return;
     unsigned int fd = (unsigned int)syscall_argn(args, 0);
     char __user *buf = (char __user *)syscall_argn(args, 1);
@@ -103,7 +101,7 @@ static void after_read(hook_fargs_t *args, void *udata) {
     }
 }
 
-static void after_uname(hook_fargs_t *args, void *udata) {
+static void after_uname(hook_fargs1_t *args, void *udata) {
     if (!is_target_app() || args->ret != 0) return;
     struct new_utsname __user *name = (struct new_utsname __user *)syscall_argn(args, 0);
     if (name) {
@@ -111,6 +109,9 @@ static void after_uname(hook_fargs_t *args, void *udata) {
     }
 }
 
+// ==========================================
+// 3. INIT & EXIT (Menggunakan unhook_syscalln)
+// ==========================================
 static long spoof_init(const char *args, const char *event, void *reserved) {
     printk("kpm-spoofer: Initializing...\n");
     build_fake_prop();
@@ -127,10 +128,11 @@ static long spoof_init(const char *args, const char *event, void *reserved) {
 static long spoof_exit(void *reserved) {
     printk("kpm-spoofer: Unloading...\n");
     
-    hook_unwrap(__NR_openat, before_openat, 0);
-    hook_unwrap(__NR_read, 0, after_read);
-    hook_unwrap(__NR_pread64, 0, after_read);
-    hook_unwrap(__NR_uname, 0, after_uname);
+    // FUNGSI YANG BENAR UNTUK MELEPAS HOOK
+    unhook_syscalln(__NR_openat, before_openat, 0);
+    unhook_syscalln(__NR_read, 0, after_read);
+    unhook_syscalln(__NR_pread64, 0, after_read);
+    unhook_syscalln(__NR_uname, 0, after_uname);
 
     printk("kpm-spoofer: Unloaded.\n");
     return 0;
