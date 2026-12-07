@@ -1,12 +1,12 @@
 TARGET_COMPILE ?= aarch64-linux-gnu-
 KP_DIR ?= ../KernelPatch
+KP_INC := $(KP_DIR)/kernel/include
 
 CC := $(TARGET_COMPILE)gcc
 LD := $(TARGET_COMPILE)ld
 OBJCOPY := $(TARGET_COMPILE)objcopy
 
-# TAMBAHAN PENTING: -D__KPM__ dan path include yang lengkap
-CFLAGS := -I$(KP_DIR)/kpm/include -I$(KP_DIR)/kpm/include/linux -nostdinc -fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-common -Os -Wall -D__KPM__
+CFLAGS := -I$(KP_INC) -I$(KP_INC)/linux -nostdinc -fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-common -Os -Wall
 
 all: spoof_kpm.kpm
 
