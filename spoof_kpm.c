@@ -8,6 +8,7 @@
 #include <linux/cred.h>
 #include <linux/sched.h>
 #include <linux/types.h>
+#include <linux/fs.h>
 
 // Definisi nomor syscall ARM64
 #ifndef __NR_openat
@@ -45,13 +46,6 @@ static char fake_build_prop[2048] = {0};
 static size_t fake_prop_len = 0;
 
 // ==========================================
-// DEKLARASI FUNGSI HOOK (Mencegah Error "Undeclared")
-// ==========================================
-static void before_openat(hook_fargs4_t *args, void *udata);
-static void after_read(hook_fargs3_t *args, void *udata);
-static void after_uname(hook_fargs1_t *args, void *udata);
-
-// ==========================================
 // FUNGSI BANTUAN
 // ==========================================
 static void build_fake_prop(void) {
@@ -71,7 +65,7 @@ static bool is_target_app(void) {
 }
 
 // ==========================================
-// IMPLEMENTASI FUNGSI HOOK
+// IMPLEMENTASI FUNGSI HOOK (Diletakkan di atas inisialisasi)
 // ==========================================
 static void before_openat(hook_fargs4_t *args, void *udata) {
     if (!is_target_app()) return;
@@ -118,7 +112,7 @@ static void after_uname(hook_fargs1_t *args, void *udata) {
 }
 
 // ==========================================
-// FUNGSI INIT & EXIT KPM
+// FUNGSI INIT & EXIT KPM (Diletakkan paling bawah)
 // ==========================================
 static long spoof_init(const char *args, const char *event, void *reserved) {
     pr_info("kpm-spoofer: Initializing...\n");
@@ -137,11 +131,11 @@ static long spoof_init(const char *args, const char *event, void *reserved) {
 static long spoof_exit(void *reserved) {
     pr_info("kpm-spoofer: Unloading...\n");
     
-    // Lepas Hook (Menggunakan unhook_syscalln)
-    unhook_syscalln(__NR_openat, before_openat, 0);
-    unhook_syscalln(__NR_read, 0, after_read);
-    unhook_syscalln(__NR_pread64, 0, after_read);
-    unhook_syscalln(__NR_uname, 0, after_uname);
+    // Lepas Hook dengan mengirim parameter 0
+    hook_syscalln(__NR_openat, 4, 0, 0, 0);
+    hook_syscalln(__NR_read, 3, 0, 0, 0);
+    hook_syscalln(__NR_pread64, 4, 0, 0, 0);
+    hook_syscalln(__NR_uname, 1, 0, 0, 0);
 
     pr_info("kpm-spoofer: Unloaded.\n");
     return 0;
