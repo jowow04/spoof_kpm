@@ -5,8 +5,8 @@ CC := $(TARGET_COMPILE)gcc
 LD := $(TARGET_COMPILE)ld
 OBJCOPY := $(TARGET_COMPILE)objcopy
 
-# Kita daftarkan semua kemungkinan folder include (termasuk uapi)
-CFLAGS := -I$(KP_DIR)/kernel/include -I$(KP_DIR)/uapi -I$(KP_DIR)/kernel/include/uapi -I$(KP_DIR)/kernel/include/linux -nostdinc -fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-common -Os -Wall
+# KUNCI UTAMA: Tambahkan -I$(KP_DIR)/kernel agar folder 'uapi' ditemukan
+CFLAGS := -I$(KP_DIR)/kernel -I$(KP_DIR)/kernel/include -nostdinc -fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-common -Os -Wall
 
 all: spoof_kpm.kpm
 
