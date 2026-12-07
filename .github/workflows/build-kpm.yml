@@ -1,3 +1,4 @@
+
 name: Build KPM
 
 on:
@@ -13,23 +14,41 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
-      
+
     - name: Checkout KernelPatch
       uses: actions/checkout@v4
       with:
         repository: bmax121/KernelPatch
         path: KernelPatch
-        submodules: recursive # INI KUNCI UTAMANYA
-        
+        submodules: recursive
+
     - name: Install dependencies
       run: |
         sudo apt-get update
         sudo apt-get install -y build-essential gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
-        
+
+    - name: Check KernelPatch headers
+      run: |
+        echo "=== KernelPatch Directory ==="
+        ls -la KernelPatch/
+
+        echo "=== Kernel Include ==="
+        ls -la KernelPatch/kernel/include/ || true
+
+        echo "=== Check linux/types.h ==="
+        if [ -f KernelPatch/kernel/include/linux/types.h ]; then
+          echo "FOUND: linux/types.h"
+        else
+          echo "NOT FOUND: linux/types.h"
+        fi
+
+        echo "=== Search types.h ==="
+        find KernelPatch -name types.h
+
     - name: Build KPM
       run: |
         make
-        
+
     - name: Upload KPM artifact
       uses: actions/upload-artifact@v4
       with:
