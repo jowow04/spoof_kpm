@@ -7,9 +7,9 @@
 #include <linux/uaccess.h>
 #include <linux/cred.h>
 #include <linux/sched.h>
-#include <stddef.h> // FIX: Untuk mendefinisikan NULL
 
-// FIX: Definisi manual nomor syscall ARM64 jika header tidak terbaca
+// FIX 1: Ganti NULL dengan 0 agar tidak butuh header stddef.h
+// FIX 2: Definisi manual nomor syscall ARM64
 #ifndef __NR_openat
 #define __NR_openat 56
 #endif
@@ -24,13 +24,13 @@
 #endif
 
 // ==========================================
-// METADATA MODUL (Wajib untuk KPM)
+// METADATA MODUL
 // ==========================================
 KPM_NAME("kpm-spoofer");
 KPM_VERSION("1.0.0");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("Whyred Hacker");
-KPM_DESCRIPTION("Kernel-level build.prop & uname spoofer for specific UID");
+KPM_DESCRIPTION("Kernel-level build.prop & uname spoofer");
 
 // ==========================================
 // KONFIGURASI PROFIL
@@ -44,13 +44,6 @@ static char fake_fingerprint[256] = "TECNO/TECNO-KI5/TECNO:12/SP1A.210812.016/22
 
 static char fake_build_prop[2048] = {0};
 static size_t fake_prop_len = 0;
-
-// ==========================================
-// FORWARD DECLARATIONS (FIX: Agar dikenali fungsi init)
-// ==========================================
-static void before_openat(hook_fargs4_t *args, void *udata);
-static void after_read(hook_fargs3_t *args, void *udata);
-static void after_uname(hook_fargs1_t *args, void *udata);
 
 // ==========================================
 // FUNGSI PEMBANTU
@@ -72,7 +65,7 @@ static bool is_target_app(void) {
 }
 
 // ==========================================
-// SYS CALL HOOKS
+// SYS CALL HOOKS (FIX 3: Pindah ke atas)
 // ==========================================
 static void before_openat(hook_fargs4_t *args, void *udata) {
     if (!is_target_app()) return;
@@ -132,11 +125,11 @@ static long spoof_init(const char *args, const char *event, void *reserved) {
     
     build_fake_prop();
 
-    // FIX: Menggunakan hook_syscalln (API standar KPM)
-    hook_syscalln(__NR_openat, 4, before_openat, NULL, NULL);
-    hook_syscalln(__NR_read, 3, NULL, after_read, NULL);
-    hook_syscalln(__NR_pread64, 4, NULL, after_read, NULL);
-    hook_syscalln(__NR_uname, 1, NULL, after_uname, NULL);
+    // FIX 4: Menggunakan angka 0, bukan NULL
+    hook_syscalln(__NR_openat, 4, before_openat, 0, 0);
+    hook_syscalln(__NR_read, 3, 0, after_read, 0);
+    hook_syscalln(__NR_pread64, 4, 0, after_read, 0);
+    hook_syscalln(__NR_uname, 1, 0, after_uname, 0);
 
     pr_info("kpm-spoofer: Loaded successfully.\n");
     return 0;
@@ -145,11 +138,10 @@ static long spoof_init(const char *args, const char *event, void *reserved) {
 static long spoof_exit(void *reserved) {
     pr_info("kpm-spoofer: Unloading...\n");
     
-    // FIX: Menggunakan hook_unwrap untuk melepas hook
-    hook_unwrap(__NR_openat, before_openat, NULL);
-    hook_unwrap(__NR_read, NULL, after_read);
-    hook_unwrap(__NR_pread64, NULL, after_read);
-    hook_unwrap(__NR_uname, NULL, after_uname);
+    // FIX 5: Menggunakan hook_unwrap dengan angka 0
+    hook_unwrap(0, before_openat, 0);
+    hook_unwrap(0, 0, after_read);
+    hook_unwrap(0, 0, after_uname);
 
     pr_info("kpm-spoofer: Unloaded.\n");
     return 0;
