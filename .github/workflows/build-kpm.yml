@@ -21,8 +21,8 @@ jobs:
         
     - name: Clone KernelPatch Header
       run: |
-        # Clone repositori KernelPatch (hanya butuh foldernya)
-       git clone --depth=1 --recursive https://github.com/bmax121/KernelPatch.git ../KernelPatch
+        # Clone repositori KernelPatch dengan cara yang lebih aman
+        git clone --depth=1 https://github.com/bmax121/KernelPatch.git ../KernelPatch
         
     - name: Build KPM
       run: |
