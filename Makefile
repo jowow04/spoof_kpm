@@ -6,7 +6,8 @@ CC := $(TARGET_COMPILE)gcc
 LD := $(TARGET_COMPILE)ld
 OBJCOPY := $(TARGET_COMPILE)objcopy
 
-CFLAGS := -I$(KP_INC) -I$(KP_INC)/linux -nostdinc -fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-common -Os -Wall
+# TAMBAHAN: -I$(KP_DIR) untuk mengatasi error uapi/scdefs.h
+CFLAGS := -I$(KP_DIR) -I$(KP_INC) -I$(KP_INC)/linux -nostdinc -fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-common -Os -Wall
 
 all: spoof_kpm.kpm
 
