@@ -10,7 +10,6 @@
 #include <linux/types.h>
 #include <linux/fs.h>
 
-// Definisi nomor syscall ARM64
 #ifndef __NR_openat
 #define __NR_openat 56
 #endif
@@ -24,18 +23,12 @@
 #define __NR_uname 160
 #endif
 
-// ==========================================
-// METADATA MODUL
-// ==========================================
 KPM_NAME("kpm-spoofer");
 KPM_VERSION("1.0.0");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("Whyred Hacker");
 KPM_DESCRIPTION("Kernel-level build.prop & uname spoofer");
 
-// ==========================================
-// VARIABEL KONFIGURASI
-// ==========================================
 static int target_uid = -1;
 static char fake_brand[32] = "TECNO";
 static char fake_model[64] = "TECNO SPARK 10";
@@ -45,9 +38,6 @@ static char fake_fingerprint[256] = "TECNO/TECNO-KI5/TECNO:12/SP1A.210812.016/22
 static char fake_build_prop[2048] = {0};
 static size_t fake_prop_len = 0;
 
-// ==========================================
-// FUNGSI BANTUAN
-// ==========================================
 static void build_fake_prop(void) {
     memset(fake_build_prop, 0, sizeof(fake_build_prop));
     snprintf(fake_build_prop, sizeof(fake_build_prop),
@@ -64,21 +54,19 @@ static bool is_target_app(void) {
     return (target_uid != -1 && current_uid().val == target_uid);
 }
 
-// ==========================================
-// IMPLEMENTASI FUNGSI HOOK (Diletakkan di atas inisialisasi)
-// ==========================================
-static void before_openat(hook_fargs4_t *args, void *udata) {
+// FIX: Menggunakan hook_fargs_t (Tipe data standar KernelPatch)
+static void before_openat(hook_fargs_t *args, void *udata) {
     if (!is_target_app()) return;
     const char __user *filename = (const char __user *)syscall_argn(args, 1);
     char kfilename[256];
     if (compat_strncpy_from_user(kfilename, filename, sizeof(kfilename)) > 0) {
         if (strstr(kfilename, "build.prop")) {
-            pr_info("kpm-spoofer: TikTok membuka build.prop!\n");
+            printk("kpm-spoofer: TikTok membuka build.prop!\n");
         }
     }
 }
 
-static void after_read(hook_fargs3_t *args, void *udata) {
+static void after_read(hook_fargs_t *args, void *udata) {
     if (!is_target_app() || args->ret < 0) return;
     unsigned int fd = (unsigned int)syscall_argn(args, 0);
     char __user *buf = (char __user *)syscall_argn(args, 1);
@@ -103,7 +91,7 @@ static void after_read(hook_fargs3_t *args, void *udata) {
     }
 }
 
-static void after_uname(hook_fargs1_t *args, void *udata) {
+static void after_uname(hook_fargs_t *args, void *udata) {
     if (!is_target_app() || args->ret != 0) return;
     struct new_utsname __user *name = (struct new_utsname __user *)syscall_argn(args, 0);
     if (name) {
@@ -111,38 +99,31 @@ static void after_uname(hook_fargs1_t *args, void *udata) {
     }
 }
 
-// ==========================================
-// FUNGSI INIT & EXIT KPM (Diletakkan paling bawah)
-// ==========================================
 static long spoof_init(const char *args, const char *event, void *reserved) {
-    pr_info("kpm-spoofer: Initializing...\n");
+    printk("kpm-spoofer: Initializing...\n");
     build_fake_prop();
 
-    // Daftarkan Hook
     hook_syscalln(__NR_openat, 4, before_openat, 0, 0);
     hook_syscalln(__NR_read, 3, 0, after_read, 0);
     hook_syscalln(__NR_pread64, 4, 0, after_read, 0);
     hook_syscalln(__NR_uname, 1, 0, after_uname, 0);
 
-    pr_info("kpm-spoofer: Loaded successfully.\n");
+    printk("kpm-spoofer: Loaded successfully.\n");
     return 0;
 }
 
 static long spoof_exit(void *reserved) {
-    pr_info("kpm-spoofer: Unloading...\n");
+    printk("kpm-spoofer: Unloading...\n");
     
-    // Lepas Hook dengan mengirim parameter 0
-    hook_syscalln(__NR_openat, 4, 0, 0, 0);
-    hook_syscalln(__NR_read, 3, 0, 0, 0);
-    hook_syscalln(__NR_pread64, 4, 0, 0, 0);
-    hook_syscalln(__NR_uname, 1, 0, 0, 0);
+    // FIX: Menggunakan hook_unwrap untuk melepas hook
+    hook_unwrap(__NR_openat, before_openat, 0);
+    hook_unwrap(__NR_read, 0, after_read);
+    hook_unwrap(__NR_pread64, 0, after_read);
+    hook_unwrap(__NR_uname, 0, after_uname);
 
-    pr_info("kpm-spoofer: Unloaded.\n");
+    printk("kpm-spoofer: Unloaded.\n");
     return 0;
 }
 
-// ==========================================
-// DAFTARKAN ENTRY POINT KPM
-// ==========================================
 KPM_INIT(spoof_init);
 KPM_EXIT(spoof_exit);
