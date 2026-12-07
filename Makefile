@@ -1,4 +1,4 @@
-# Makefile
+# Makefile untuk KPM
 TARGET_COMPILE ?= aarch64-linux-gnu-
 KP_DIR ?= ../KernelPatch
 
@@ -6,7 +6,8 @@ CC := $(TARGET_COMPILE)gcc
 LD := $(TARGET_COMPILE)ld
 OBJCOPY := $(TARGET_COMPILE)objcopy
 
-CFLAGS := -I$(KP_DIR)/kpm/include -I$(KP_DIR)/kpm/include/linux \
+# Cukup gunakan satu path include
+CFLAGS := -I$(KP_DIR)/kpm/include \
           -nostdinc -fno-pic -fno-pie -fno-stack-protector \
           -fno-asynchronous-unwind-tables -fno-common -Os \
           -Wall -Wno-unused-function -Wno-unused-variable
