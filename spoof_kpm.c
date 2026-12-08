@@ -7,7 +7,7 @@
 #include <uapi/asm-generic/unistd.h>
 
 KPM_NAME("kpm-spoofer");
-KPM_VERSION("1.1.0");
+KPM_VERSION("1.2.0");
 KPM_LICENSE("GPL v2");
 
 // ==========================================
@@ -88,18 +88,23 @@ struct my_utsname {
 };
 
 static int g_enabled = 1;
-static char g_brand[64] = "TECNO";
-static char g_model[64] = "TECNO SPARK 10";
-static char g_device[64] = "TECNO-KI5";
-static char g_android_ver[16] = "12";
-static char g_fingerprint[256] = "TECNO/TECNO-KI5/TECNO:12/SP1A.210812.016/220512V34:user/release-keys";
-static char g_krelease[65] = "4.19.191-perf";
+static char g_brand[64] = "Xiaomi";
+static char g_model[64] = "Redmi Note 8";
+static char g_device[64] = "ginkgo";
+static char g_android_ver[16] = "10";
+static char g_fingerprint[256] = "xiaomi/ginkgo/ginkgo:10/QKQ1.200114.002/V12.0.4.0.QCOMIXM:user/release-keys";
+static char g_krelease[65] = "4.14.117-perf-g5e6f7a8";
 
 static char fake_build_prop[1024] = {0};
 static size_t g_build_prop_len = 0;
+
+static char fake_proc_version[256] = {0};
+static size_t g_proc_version_len = 0;
+
+// 0 = normal, 1 = build.prop, 2 = /proc/version, 3 = EOF setelah spoof
 static int target_fds[1024] = {0};
 
-static void rebuild_build_prop(void)
+static void rebuild_spoof_buffers(void)
 {
     fake_build_prop[0] = '\0';
     my_strlcat(fake_build_prop, "ro.product.brand=", sizeof(fake_build_prop));
@@ -113,8 +118,13 @@ static void rebuild_build_prop(void)
     my_strlcat(fake_build_prop, "\nro.build.fingerprint=", sizeof(fake_build_prop));
     my_strlcat(fake_build_prop, g_fingerprint, sizeof(fake_build_prop));
     my_strlcat(fake_build_prop, "\n", sizeof(fake_build_prop));
-
     g_build_prop_len = my_strlen(fake_build_prop);
+
+    fake_proc_version[0] = '\0';
+    my_strlcat(fake_proc_version, "Linux version ", sizeof(fake_proc_version));
+    my_strlcat(fake_proc_version, g_krelease, sizeof(fake_proc_version));
+    my_strlcat(fake_proc_version, " (builder@android) (clang version 10.0.7) #1 SMP PREEMPT\n", sizeof(fake_proc_version));
+    g_proc_version_len = my_strlen(fake_proc_version);
 }
 
 static void reply_user(char *__user out_msg, int outlen, const char *msg)
@@ -160,7 +170,7 @@ static int parse_and_set_profile(const char *arg_str)
         }
     }
 
-    rebuild_build_prop();
+    rebuild_spoof_buffers();
     return 0;
 }
 
@@ -177,7 +187,9 @@ static void before_openat(hook_fargs4_t *args, void *udata)
 
     filename = (const char __user *)syscall_argn(args, 1);
     if (filename && compat_strncpy_from_user(kfilename, filename, sizeof(kfilename)) > 0) {
-        if (my_strstr(kfilename, "build.prop")) {
+        if (my_streq(kfilename, "/proc/version")) {
+            args->local.data0 = 2;
+        } else if (my_strstr(kfilename, "build.prop")) {
             args->local.data0 = 1;
         }
     }
@@ -186,29 +198,71 @@ static void before_openat(hook_fargs4_t *args, void *udata)
 static void after_openat(hook_fargs4_t *args, void *udata)
 {
     long fd = (long)args->ret;
-    if (args->local.data0 && fd >= 0 && fd < 1024) {
-        target_fds[fd] = 1;
+    if (fd >= 0 && fd < 1024) {
+        target_fds[fd] = (int)args->local.data0;
     }
 }
 
 static void after_read(hook_fargs3_t *args, void *udata)
 {
-    long ret = (long)args->ret;
     int fd = (int)syscall_argn(args, 0);
-    char __user *buf = (char __user *)syscall_argn(args, 1);
-    size_t count = (size_t)syscall_argn(args, 2);
+    int kind;
+    long ret;
+    char __user *buf;
+    size_t count;
+    const char *src = NULL;
+    size_t slen = 0;
 
-    if (fd >= 0 && fd < 1024 && target_fds[fd] == 1) {
+    if (fd < 0 || fd >= 1024) return;
+    kind = target_fds[fd];
+    if (kind == 0) return;
+
+    if (!g_enabled) {
         target_fds[fd] = 0;
-        if (g_enabled && ret > 0 && buf && g_build_prop_len > 0) {
-            size_t len = g_build_prop_len;
-            int copied;
-            if (count > len) count = len;
-            copied = compat_copy_to_user(buf, fake_build_prop, count);
-            if (copied > 0) {
-                args->ret = copied;
-            }
+        return;
+    }
+
+    if (kind == 3) {
+        args->ret = 0;
+        return;
+    }
+
+    ret = (long)args->ret;
+    if (ret <= 0) {
+        target_fds[fd] = 0;
+        return;
+    }
+
+    buf = (char __user *)syscall_argn(args, 1);
+    count = (size_t)syscall_argn(args, 2);
+    if (!buf || count == 0) return;
+
+    if (kind == 1) {
+        src = fake_build_prop;
+        slen = g_build_prop_len;
+    } else if (kind == 2) {
+        src = fake_proc_version;
+        slen = g_proc_version_len;
+    }
+
+    if (src && slen > 0) {
+        int copied;
+        if (count > slen) count = slen;
+        copied = compat_copy_to_user(buf, src, count);
+        if (copied > 0) {
+            args->ret = copied;
+            target_fds[fd] = 3;
+            return;
         }
+    }
+    target_fds[fd] = 0;
+}
+
+static void before_close(hook_fargs1_t *args, void *udata)
+{
+    int fd = (int)syscall_argn(args, 0);
+    if (fd >= 0 && fd < 1024 && target_fds[fd] != 0) {
+        target_fds[fd] = 0;
     }
 }
 
@@ -280,13 +334,14 @@ static long spoof_ctl0(const char *ctl_args, char *__user out_msg, int outlen)
 
 static long spoof_init(const char *args, const char *event, void *reserved)
 {
-    rebuild_build_prop();
+    rebuild_spoof_buffers();
     if (args && my_strncmp(args, "set|", 4) == 0) {
         parse_and_set_profile(args + 4);
     }
 
     hook_syscalln(__NR_openat, 4, before_openat, after_openat, NULL);
     hook_syscalln(__NR_read, 3, NULL, after_read, NULL);
+    hook_syscalln(__NR_close, 1, before_close, NULL, NULL);
     hook_syscalln(__NR_uname, 1, NULL, after_uname, NULL);
     return 0;
 }
@@ -295,6 +350,7 @@ static long spoof_exit(void *reserved)
 {
     unhook_syscalln(__NR_openat, before_openat, after_openat);
     unhook_syscalln(__NR_read, NULL, after_read);
+    unhook_syscalln(__NR_close, before_close, NULL);
     unhook_syscalln(__NR_uname, NULL, after_uname);
     return 0;
 }
