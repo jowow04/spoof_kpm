@@ -7,12 +7,22 @@
 #include <uapi/asm-generic/unistd.h>
 
 KPM_NAME("kpm-spoofer");
-KPM_VERSION("1.0.0");
+KPM_VERSION("1.1.0");
 KPM_LICENSE("GPL v2");
 
-// Fungsi pencari teks manual
+// ==========================================
+// HELPER STRING MANDIRI (Tanpa libc / -nostdinc)
+// ==========================================
+static size_t my_strlen(const char *s)
+{
+    size_t n = 0;
+    while (s && s[n]) n++;
+    return n;
+}
+
 static int my_strstr(const char *haystack, const char *needle)
 {
+    if (!haystack || !needle) return 0;
     while (*haystack) {
         const char *h = haystack;
         const char *n = needle;
@@ -26,7 +36,48 @@ static int my_strstr(const char *haystack, const char *needle)
     return 0;
 }
 
-// Definisi struct utsname manual
+static int my_streq(const char *a, const char *b)
+{
+    while (*a && *b) {
+        if (*a != *b) return 0;
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+static int my_strncmp(const char *a, const char *b, size_t n)
+{
+    size_t i = 0;
+    for (i = 0; i < n; i++) {
+        if (a[i] != b[i] || !a[i] || !b[i]) {
+            return (unsigned char)a[i] - (unsigned char)b[i];
+        }
+    }
+    return 0;
+}
+
+static void my_strlcpy(char *dst, const char *src, size_t size)
+{
+    size_t i = 0;
+    if (size == 0) return;
+    while (i + 1 < size && src[i]) {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static void my_strlcat(char *dst, const char *src, size_t size)
+{
+    size_t dlen = my_strlen(dst);
+    if (dlen >= size) return;
+    my_strlcpy(dst + dlen, src, size - dlen);
+}
+
+// ==========================================
+// DATA PROFIL DINAMIS DI MEMORI KERNEL
+// ==========================================
 struct my_utsname {
     char sysname[65];
     char nodename[65];
@@ -36,20 +87,96 @@ struct my_utsname {
     char domainname[65];
 };
 
-static const char fake_build_prop[] =
-    "ro.product.brand=TECNO\n"
-    "ro.product.model=TECNO SPARK 10\n"
-    "ro.build.version.release=12\n"
-    "ro.build.fingerprint=TECNO/TECNO-KI5/TECNO:12/SP1A.210812.016/220512V34:user/release-keys\n";
+static int g_enabled = 1;
+static char g_brand[64] = "TECNO";
+static char g_model[64] = "TECNO SPARK 10";
+static char g_device[64] = "TECNO-KI5";
+static char g_android_ver[16] = "12";
+static char g_fingerprint[256] = "TECNO/TECNO-KI5/TECNO:12/SP1A.210812.016/220512V34:user/release-keys";
+static char g_krelease[65] = "4.19.191-perf";
 
+static char fake_build_prop[1024] = {0};
+static size_t g_build_prop_len = 0;
 static int target_fds[1024] = {0};
 
+static void rebuild_build_prop(void)
+{
+    fake_build_prop[0] = '\0';
+    my_strlcat(fake_build_prop, "ro.product.brand=", sizeof(fake_build_prop));
+    my_strlcat(fake_build_prop, g_brand, sizeof(fake_build_prop));
+    my_strlcat(fake_build_prop, "\nro.product.model=", sizeof(fake_build_prop));
+    my_strlcat(fake_build_prop, g_model, sizeof(fake_build_prop));
+    my_strlcat(fake_build_prop, "\nro.product.device=", sizeof(fake_build_prop));
+    my_strlcat(fake_build_prop, g_device, sizeof(fake_build_prop));
+    my_strlcat(fake_build_prop, "\nro.build.version.release=", sizeof(fake_build_prop));
+    my_strlcat(fake_build_prop, g_android_ver, sizeof(fake_build_prop));
+    my_strlcat(fake_build_prop, "\nro.build.fingerprint=", sizeof(fake_build_prop));
+    my_strlcat(fake_build_prop, g_fingerprint, sizeof(fake_build_prop));
+    my_strlcat(fake_build_prop, "\n", sizeof(fake_build_prop));
+
+    g_build_prop_len = my_strlen(fake_build_prop);
+}
+
+static void reply_user(char *__user out_msg, int outlen, const char *msg)
+{
+    size_t len;
+    if (!out_msg || outlen <= 0 || !msg) return;
+    len = my_strlen(msg) + 1;
+    if (len > (size_t)outlen) len = (size_t)outlen;
+    compat_copy_to_user(out_msg, msg, len);
+}
+
+// Format perintah set:
+// set|brand|model|device|android_ver|fingerprint|kernel_release
+static int parse_and_set_profile(const char *arg_str)
+{
+    struct {
+        char *buf;
+        size_t cap;
+    } fields[6] = {
+        { g_brand, sizeof(g_brand) },
+        { g_model, sizeof(g_model) },
+        { g_device, sizeof(g_device) },
+        { g_android_ver, sizeof(g_android_ver) },
+        { g_fingerprint, sizeof(g_fingerprint) },
+        { g_krelease, sizeof(g_krelease) },
+    };
+
+    const char *p = arg_str;
+    int idx = 0;
+
+    for (idx = 0; idx < 6; idx++) {
+        size_t j = 0;
+        while (*p && *p != '|') {
+            if (j + 1 < fields[idx].cap) {
+                fields[idx].buf[j++] = *p;
+            }
+            p++;
+        }
+        fields[idx].buf[j] = '\0';
+        if (*p == '|') {
+            p++;
+        } else if (idx < 5) {
+            return -1;
+        }
+    }
+
+    rebuild_build_prop();
+    return 0;
+}
+
+// ==========================================
+// SYSCALL HOOKS
+// ==========================================
 static void before_openat(hook_fargs4_t *args, void *udata)
 {
-    const char __user *filename = (const char __user *)syscall_argn(args, 1);
+    const char __user *filename;
     char kfilename[256];
 
     args->local.data0 = 0;
+    if (!g_enabled) return;
+
+    filename = (const char __user *)syscall_argn(args, 1);
     if (filename && compat_strncpy_from_user(kfilename, filename, sizeof(kfilename)) > 0) {
         if (my_strstr(kfilename, "build.prop")) {
             args->local.data0 = 1;
@@ -72,30 +199,92 @@ static void after_read(hook_fargs3_t *args, void *udata)
     char __user *buf = (char __user *)syscall_argn(args, 1);
     size_t count = (size_t)syscall_argn(args, 2);
 
-    if (ret > 0 && fd >= 0 && fd < 1024 && target_fds[fd] == 1) {
-        size_t len = sizeof(fake_build_prop) - 1;
-        if (count > len) count = len;
-
-        int copied = compat_copy_to_user(buf, fake_build_prop, count);
-        if (copied > 0) {
-            args->ret = copied;
-        }
+    if (fd >= 0 && fd < 1024 && target_fds[fd] == 1) {
         target_fds[fd] = 0;
+        if (g_enabled && ret > 0 && buf && g_build_prop_len > 0) {
+            size_t len = g_build_prop_len;
+            int copied;
+            if (count > len) count = len;
+            copied = compat_copy_to_user(buf, fake_build_prop, count);
+            if (copied > 0) {
+                args->ret = copied;
+            }
+        }
     }
 }
 
 static void after_uname(hook_fargs1_t *args, void *udata)
 {
-    long ret = (long)args->ret;
-    struct my_utsname __user *name = (struct my_utsname __user *)syscall_argn(args, 0);
+    long ret;
+    struct my_utsname __user *name;
 
-    if (ret == 0 && name) {
-        compat_copy_to_user(name->release, "4.19.191-perf", 14);
+    if (!g_enabled) return;
+
+    ret = (long)args->ret;
+    name = (struct my_utsname __user *)syscall_argn(args, 0);
+
+    if (ret == 0 && name && g_krelease[0]) {
+        size_t len = my_strlen(g_krelease) + 1;
+        if (len > sizeof(name->release)) len = sizeof(name->release);
+        compat_copy_to_user(name->release, g_krelease, len);
     }
+}
+
+// ==========================================
+// KPM CONTROL & LIFECYCLE
+// ==========================================
+static long spoof_ctl0(const char *ctl_args, char *__user out_msg, int outlen)
+{
+    if (!ctl_args) {
+        reply_user(out_msg, outlen, "ERR: empty args");
+        return -1;
+    }
+
+    if (my_streq(ctl_args, "on")) {
+        g_enabled = 1;
+        reply_user(out_msg, outlen, "spoof: ON");
+        return 0;
+    }
+
+    if (my_streq(ctl_args, "off")) {
+        g_enabled = 0;
+        reply_user(out_msg, outlen, "spoof: OFF");
+        return 0;
+    }
+
+    if (my_streq(ctl_args, "status")) {
+        char msg[256] = {0};
+        my_strlcat(msg, g_enabled ? "ON|" : "OFF|", sizeof(msg));
+        my_strlcat(msg, g_brand, sizeof(msg));
+        my_strlcat(msg, "|", sizeof(msg));
+        my_strlcat(msg, g_model, sizeof(msg));
+        my_strlcat(msg, "|", sizeof(msg));
+        my_strlcat(msg, g_krelease, sizeof(msg));
+        reply_user(out_msg, outlen, msg);
+        return 0;
+    }
+
+    if (my_strncmp(ctl_args, "set|", 4) == 0) {
+        if (parse_and_set_profile(ctl_args + 4) == 0) {
+            g_enabled = 1;
+            reply_user(out_msg, outlen, "OK");
+            return 0;
+        }
+        reply_user(out_msg, outlen, "ERR: format set|brand|model|device|ver|fp|krel");
+        return -1;
+    }
+
+    reply_user(out_msg, outlen, "ERR: unknown cmd");
+    return -1;
 }
 
 static long spoof_init(const char *args, const char *event, void *reserved)
 {
+    rebuild_build_prop();
+    if (args && my_strncmp(args, "set|", 4) == 0) {
+        parse_and_set_profile(args + 4);
+    }
+
     hook_syscalln(__NR_openat, 4, before_openat, after_openat, NULL);
     hook_syscalln(__NR_read, 3, NULL, after_read, NULL);
     hook_syscalln(__NR_uname, 1, NULL, after_uname, NULL);
@@ -111,4 +300,5 @@ static long spoof_exit(void *reserved)
 }
 
 KPM_INIT(spoof_init);
+KPM_CTL0(spoof_ctl0);
 KPM_EXIT(spoof_exit);
