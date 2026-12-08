@@ -3,18 +3,19 @@ KP_DIR ?= ./KernelPatch
 
 CC := $(TARGET_COMPILE)gcc
 LD := $(TARGET_COMPILE)ld
-OBJCOPY := $(TARGET_COMPILE)objcopy
 
-# Hanya menggunakan include bawaan KernelPatch, tanpa linux/
-CFLAGS := -I$(KP_DIR)/kernel/include -I$(KP_DIR)/kernel/patch/include -nostdinc -fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-common -Os -Wall -D__KPM__
+INCLUDE_DIRS := . include patch/include linux/include linux/arch/arm64/include linux/tools/arch/arm64/include
+INCLUDE_FLAGS := $(foreach dir,$(INCLUDE_DIRS),-I$(KP_DIR)/kernel/$(dir))
+
+CFLAGS := $(INCLUDE_FLAGS) -nostdinc -fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-common -Os -Wall -D__KPM__
 
 all: spoof_kpm.kpm
 
 spoof_kpm.o: spoof_kpm.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-spoof_kpm.elf: spoof_kpm.o
+spoof_kpm.kpm: spoof_kpm.o
 	$(LD) -r -o $@ $<
 
-spoof_kpm.kpm: spoof_kpm.elf
-	$(OBJCOPY) -O binary $< $@
+clean:
+	rm -f *.o *.kpm
