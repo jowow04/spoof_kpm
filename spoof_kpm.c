@@ -2,131 +2,97 @@
 #include <kpmodule.h>
 #include <hook.h>
 #include <kallsyms.h>
-#include <kputils.h> // Header penting untuk copy_to_user
-#include <linux/printk.h>
-#include <linux/string.h>
-#include <linux/uaccess.h>
-#include <linux/cred.h>
-#include <linux/sched.h>
-#include <linux/types.h>
-#include <linux/fs.h>
+#include <kputils.h>
 
-#ifndef __NR_openat
 #define __NR_openat 56
-#endif
-#ifndef __NR_read
 #define __NR_read 63
-#endif
-#ifndef __NR_pread64
-#define __NR_pread64 67
-#endif
-#ifndef __NR_uname
 #define __NR_uname 160
-#endif
-
-// Deklarasi fungsi hook
-static void before_openat(hook_fargs_t *args, void *udata);
-static void after_read(hook_fargs_t *args, void *udata);
-static void after_uname(hook_fargs_t *args, void *udata);
 
 KPM_NAME("kpm-spoofer");
 KPM_VERSION("1.0.0");
 KPM_LICENSE("GPL v2");
-KPM_AUTHOR("Whyred Hacker");
-KPM_DESCRIPTION("Kernel-level build.prop & uname spoofer");
 
-static int target_uid = -1;
-static char fake_brand[32] = "TECNO";
-static char fake_model[64] = "TECNO SPARK 10";
-static char fake_android[8] = "12";
-static char fake_kernel[64] = "4.19.191-perf";
-static char fake_fingerprint[256] = "TECNO/TECNO-KI5/TECNO:12/SP1A.210812.016/220512V34:user/release-keys";
-static char fake_build_prop[2048] = {0};
-static size_t fake_prop_len = 0;
-
-static void build_fake_prop(void) {
-    memset(fake_build_prop, 0, sizeof(fake_build_prop));
-    snprintf(fake_build_prop, sizeof(fake_build_prop),
-        "ro.product.brand=%s\n"
-        "ro.product.model=%s\n"
-        "ro.product.manufacturer=%s\n"
-        "ro.build.version.release=%s\n"
-        "ro.build.fingerprint=%s\n",
-        fake_brand, fake_model, fake_brand, fake_android, fake_fingerprint);
-    fake_prop_len = strlen(fake_build_prop);
+// Fungsi pencari teks manual (karena tidak ada library string standar)
+static int my_strstr(const char *haystack, const char *needle) {
+    while (*haystack) {
+        const char *h = haystack;
+        const char *n = needle;
+        while (*h && *n && *h == *n) { h++; n++; }
+        if (!*n) return 1;
+        haystack++;
+    }
+    return 0;
 }
 
-static bool is_target_app(void) {
-    return (target_uid != -1 && current->cred->uid.val == target_uid);
-}
+// Definisi struct utsname manual
+struct my_utsname {
+    char sysname[65];
+    char nodename[65];
+    char release[65];
+    char version[65];
+    char machine[65];
+    char domainname[65];
+};
 
-static void before_openat(hook_fargs_t *args, void *udata) {
-    if (!is_target_app()) return;
-    const char __user *filename = (const char __user *)syscall_argn(args, 1);
+static char fake_build_prop[512] = 
+    "ro.product.brand=TECNO\n"
+    "ro.product.model=TECNO SPARK 10\n"
+    "ro.build.version.release=12\n"
+    "ro.build.fingerprint=TECNO/TECNO-KI5/TECNO:12/SP1A.210812.016/220512V34:user/release-keys\n";
+
+// Array untuk melacak file descriptor
+static int target_fds[1024] = {0};
+
+// Hook 1: Mendeteksi saat file dibuka
+static void after_openat(hook_fargs_t *args, void *udata) {
+    if (args->ret < 0 || args->ret >= 1024) return;
+    const char *filename = (const char *)syscall_argn(args, 1);
     char kfilename[256];
     if (compat_strncpy_from_user(kfilename, filename, sizeof(kfilename)) > 0) {
-        if (strstr(kfilename, "build.prop")) {
-            pr_info("kpm-spoofer: TikTok membuka build.prop!\n");
+        if (my_strstr(kfilename, "build.prop")) {
+            target_fds[args->ret] = 1; // Tandai FD ini
         }
     }
 }
 
+// Hook 2: Menyuntikkan data saat file dibaca
 static void after_read(hook_fargs_t *args, void *udata) {
-    if (!is_target_app() || args->ret < 0) return;
-    unsigned int fd = (unsigned int)syscall_argn(args, 0);
-    char __user *buf = (char __user *)syscall_argn(args, 1);
-    size_t count = (size_t)syscall_argn(args, 2);
+    int fd = (int)syscall_argn(args, 0);
+    if (fd < 0 || fd >= 1024 || target_fds[fd] == 0) return;
+    if (args->ret <= 0) return;
 
-    struct fd f = fdget(fd);
-    if (f.file) {
-        if (strstr(f.file->f_path.dentry->d_name.name, "build.prop")) {
-            loff_t offset = f.file->f_pos - args->ret; 
-            if (offset < 0) offset = 0;
-            if (offset < fake_prop_len) {
-                size_t available = fake_prop_len - offset;
-                if (count > available) count = available;
-                if (compat_copy_to_user(buf, fake_build_prop + offset, count) == 0) {
-                    args->ret = count; 
-                }
-            } else {
-                args->ret = 0; 
-            }
-        }
-        fdput(f);
+    char *buf = (char *)syscall_argn(args, 1);
+    size_t count = (size_t)syscall_argn(args, 2);
+    size_t len = 250; // Panjang teks fake_build_prop
+
+    if (count > len) count = len;
+
+    // Suntikkan teks palsu
+    if (compat_copy_to_user(buf, fake_build_prop, count) == 0) {
+        args->ret = count;
     }
 }
 
+// Hook 3: Memalsukan uname
 static void after_uname(hook_fargs_t *args, void *udata) {
-    if (!is_target_app() || args->ret != 0) return;
-    struct new_utsname __user *name = (struct new_utsname __user *)syscall_argn(args, 0);
+    if (args->ret != 0) return;
+    struct my_utsname *name = (struct my_utsname *)syscall_argn(args, 0);
     if (name) {
-        compat_copy_to_user(name->release, fake_kernel, strlen(fake_kernel) + 1);
+        compat_copy_to_user(name->release, "4.19.191-perf", 13);
     }
 }
 
 static long spoof_init(const char *args, const char *event, void *reserved) {
-    pr_info("kpm-spoofer: Initializing...\n");
-    build_fake_prop();
-
-    // Menggunakan API fp_hook_syscalln
-    fp_hook_syscalln(__NR_openat, 4, before_openat, 0, 0);
-    fp_hook_syscalln(__NR_read, 3, 0, after_read, 0);
-    fp_hook_syscalln(__NR_pread64, 4, 0, after_read, 0);
-    fp_hook_syscalln(__NR_uname, 1, 0, after_uname, 0);
-
-    pr_info("kpm-spoofer: Loaded successfully.\n");
+    hook_syscalln(__NR_openat, 4, 0, after_openat, 0);
+    hook_syscalln(__NR_read, 3, 0, after_read, 0);
+    hook_syscalln(__NR_uname, 1, 0, after_uname, 0);
     return 0;
 }
 
 static long spoof_exit(void *reserved) {
-    pr_info("kpm-spoofer: Unloading...\n");
-    
-    unhook_syscalln(__NR_openat, before_openat, 0);
+    unhook_syscalln(__NR_openat, 0, after_openat);
     unhook_syscalln(__NR_read, 0, after_read);
-    unhook_syscalln(__NR_pread64, 0, after_read);
     unhook_syscalln(__NR_uname, 0, after_uname);
-
-    pr_info("kpm-spoofer: Unloaded.\n");
     return 0;
 }
 
