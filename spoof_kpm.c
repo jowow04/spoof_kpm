@@ -126,34 +126,33 @@ static void reply_user(char *__user out_msg, int outlen, const char *msg)
     compat_copy_to_user(out_msg, msg, len);
 }
 
-// Format perintah set:
-// set|brand|model|device|android_ver|fingerprint|kernel_release
 static int parse_and_set_profile(const char *arg_str)
 {
-    struct {
-        char *buf;
-        size_t cap;
-    } fields[6] = {
-        { g_brand, sizeof(g_brand) },
-        { g_model, sizeof(g_model) },
-        { g_device, sizeof(g_device) },
-        { g_android_ver, sizeof(g_android_ver) },
-        { g_fingerprint, sizeof(g_fingerprint) },
-        { g_krelease, sizeof(g_krelease) },
-    };
-
     const char *p = arg_str;
-    int idx = 0;
+    int idx;
 
     for (idx = 0; idx < 6; idx++) {
+        char *dst;
+        size_t cap;
         size_t j = 0;
+
+        switch (idx) {
+        case 0: dst = g_brand; cap = sizeof(g_brand); break;
+        case 1: dst = g_model; cap = sizeof(g_model); break;
+        case 2: dst = g_device; cap = sizeof(g_device); break;
+        case 3: dst = g_android_ver; cap = sizeof(g_android_ver); break;
+        case 4: dst = g_fingerprint; cap = sizeof(g_fingerprint); break;
+        default: dst = g_krelease; cap = sizeof(g_krelease); break;
+        }
+
         while (*p && *p != '|') {
-            if (j + 1 < fields[idx].cap) {
-                fields[idx].buf[j++] = *p;
+            if (j + 1 < cap) {
+                dst[j++] = *p;
             }
             p++;
         }
-        fields[idx].buf[j] = '\0';
+        dst[j] = '\0';
+
         if (*p == '|') {
             p++;
         } else if (idx < 5) {
@@ -253,7 +252,8 @@ static long spoof_ctl0(const char *ctl_args, char *__user out_msg, int outlen)
     }
 
     if (my_streq(ctl_args, "status")) {
-        char msg[256] = {0};
+        char msg[256];
+        msg[0] = '\0';
         my_strlcat(msg, g_enabled ? "ON|" : "OFF|", sizeof(msg));
         my_strlcat(msg, g_brand, sizeof(msg));
         my_strlcat(msg, "|", sizeof(msg));
