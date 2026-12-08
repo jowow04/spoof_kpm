@@ -7,7 +7,7 @@
 #include <uapi/asm-generic/unistd.h>
 
 KPM_NAME("kpm-spoofer");
-KPM_VERSION("1.2.0");
+KPM_VERSION("1.3.0");
 KPM_LICENSE("GPL v2");
 
 // ==========================================
@@ -94,6 +94,7 @@ static char g_device[64] = "ginkgo";
 static char g_android_ver[16] = "10";
 static char g_fingerprint[256] = "xiaomi/ginkgo/ginkgo:10/QKQ1.200114.002/V12.0.4.0.QCOMIXM:user/release-keys";
 static char g_krelease[65] = "4.14.117-perf-g5e6f7a8";
+static char g_soc_serial[32] = "29481057";
 
 static char fake_build_prop[1024] = {0};
 static size_t g_build_prop_len = 0;
@@ -101,7 +102,10 @@ static size_t g_build_prop_len = 0;
 static char fake_proc_version[256] = {0};
 static size_t g_proc_version_len = 0;
 
-// 0 = normal, 1 = build.prop, 2 = /proc/version, 3 = EOF setelah spoof
+static char fake_soc_serial[36] = {0};
+static size_t g_soc_serial_len = 0;
+
+// 0=normal, 1=build.prop, 2=/proc/version, 3=EOF, 4=soc0/serial_number
 static int target_fds[1024] = {0};
 
 static void rebuild_spoof_buffers(void)
@@ -125,6 +129,11 @@ static void rebuild_spoof_buffers(void)
     my_strlcat(fake_proc_version, g_krelease, sizeof(fake_proc_version));
     my_strlcat(fake_proc_version, " (builder@android) (clang version 10.0.7) #1 SMP PREEMPT\n", sizeof(fake_proc_version));
     g_proc_version_len = my_strlen(fake_proc_version);
+
+    fake_soc_serial[0] = '\0';
+    my_strlcat(fake_soc_serial, g_soc_serial, sizeof(fake_soc_serial));
+    my_strlcat(fake_soc_serial, "\n", sizeof(fake_soc_serial));
+    g_soc_serial_len = my_strlen(fake_soc_serial);
 }
 
 static void reply_user(char *__user out_msg, int outlen, const char *msg)
@@ -136,12 +145,13 @@ static void reply_user(char *__user out_msg, int outlen, const char *msg)
     compat_copy_to_user(out_msg, msg, len);
 }
 
+// Format: set|brand|model|device|ver|fp|krel[|soc_serial]
 static int parse_and_set_profile(const char *arg_str)
 {
     const char *p = arg_str;
     int idx;
 
-    for (idx = 0; idx < 6; idx++) {
+    for (idx = 0; idx < 7; idx++) {
         char *dst;
         size_t cap;
         size_t j = 0;
@@ -152,7 +162,8 @@ static int parse_and_set_profile(const char *arg_str)
         case 2: dst = g_device; cap = sizeof(g_device); break;
         case 3: dst = g_android_ver; cap = sizeof(g_android_ver); break;
         case 4: dst = g_fingerprint; cap = sizeof(g_fingerprint); break;
-        default: dst = g_krelease; cap = sizeof(g_krelease); break;
+        case 5: dst = g_krelease; cap = sizeof(g_krelease); break;
+        default: dst = g_soc_serial; cap = sizeof(g_soc_serial); break;
         }
 
         while (*p && *p != '|') {
@@ -165,6 +176,8 @@ static int parse_and_set_profile(const char *arg_str)
 
         if (*p == '|') {
             p++;
+        } else if (idx == 5) {
+            break; // field 7 (soc_serial) opsional
         } else if (idx < 5) {
             return -1;
         }
@@ -189,6 +202,8 @@ static void before_openat(hook_fargs4_t *args, void *udata)
     if (filename && compat_strncpy_from_user(kfilename, filename, sizeof(kfilename)) > 0) {
         if (my_streq(kfilename, "/proc/version")) {
             args->local.data0 = 2;
+        } else if (my_streq(kfilename, "/sys/devices/soc0/serial_number")) {
+            args->local.data0 = 4;
         } else if (my_strstr(kfilename, "build.prop")) {
             args->local.data0 = 1;
         }
@@ -243,6 +258,9 @@ static void after_read(hook_fargs3_t *args, void *udata)
     } else if (kind == 2) {
         src = fake_proc_version;
         slen = g_proc_version_len;
+    } else if (kind == 4) {
+        src = fake_soc_serial;
+        slen = g_soc_serial_len;
     }
 
     if (src && slen > 0) {
@@ -276,10 +294,13 @@ static void after_uname(hook_fargs1_t *args, void *udata)
     ret = (long)args->ret;
     name = (struct my_utsname __user *)syscall_argn(args, 0);
 
-    if (ret == 0 && name && g_krelease[0]) {
-        size_t len = my_strlen(g_krelease) + 1;
-        if (len > sizeof(name->release)) len = sizeof(name->release);
-        compat_copy_to_user(name->release, g_krelease, len);
+    if (ret == 0 && name) {
+        if (g_krelease[0]) {
+            size_t len = my_strlen(g_krelease) + 1;
+            if (len > sizeof(name->release)) len = sizeof(name->release);
+            compat_copy_to_user(name->release, g_krelease, len);
+        }
+        compat_copy_to_user(name->version, "#1 SMP PREEMPT", 15);
     }
 }
 
