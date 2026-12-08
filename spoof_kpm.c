@@ -43,15 +43,13 @@ static char fake_build_prop[512] =
 static int target_fds[1024] = {0};
 
 // ==========================================
-// DEKLARASI FUNGSI (Menggunakan Tipe Data Spesifik)
+// IMPLEMENTASI HOOK (Akses argumen via args->args[])
 // ==========================================
-static void after_openat(hook_fargs4_t *args, void *udata);
-static void after_read(hook_fargs3_t *args, void *udata);
-static void after_uname(hook_fargs1_t *args, void *udata);
-
 static void after_openat(hook_fargs4_t *args, void *udata) {
     if (args->ret < 0 || args->ret >= 1024) return;
-    const char *filename = (const char *)syscall_argn(args, 1);
+    
+    // args->args[1] adalah argumen kedua (filename)
+    const char *filename = (const char *)(unsigned long)args->args[1];
     char kfilename[256];
     if (compat_strncpy_from_user(kfilename, filename, sizeof(kfilename)) > 0) {
         if (my_strstr(kfilename, "build.prop")) {
@@ -61,12 +59,13 @@ static void after_openat(hook_fargs4_t *args, void *udata) {
 }
 
 static void after_read(hook_fargs3_t *args, void *udata) {
-    int fd = (int)syscall_argn(args, 0);
+    // args->args[0] adalah argumen pertama (fd)
+    int fd = (int)args->args[0];
     if (fd < 0 || fd >= 1024 || target_fds[fd] == 0) return;
     if (args->ret <= 0) return;
 
-    char *buf = (char *)syscall_argn(args, 1);
-    size_t count = (size_t)syscall_argn(args, 2);
+    char *buf = (char *)(unsigned long)args->args[1];
+    size_t count = (size_t)args->args[2];
     size_t len = 250; 
 
     if (count > len) count = len;
@@ -78,26 +77,27 @@ static void after_read(hook_fargs3_t *args, void *udata) {
 
 static void after_uname(hook_fargs1_t *args, void *udata) {
     if (args->ret != 0) return;
-    struct my_utsname *name = (struct my_utsname *)syscall_argn(args, 0);
+    // args->args[0] adalah struct utsname
+    struct my_utsname *name = (struct my_utsname *)(unsigned long)args->args[0];
     if (name) {
         compat_copy_to_user(name->release, "4.19.191-perf", 13);
     }
 }
 
 // ==========================================
-// INIT & EXIT (Menggunakan fp_hook_syscalln)
+// INIT & EXIT (Menggunakan hook_syscalln)
 // ==========================================
 static long spoof_init(const char *args, const char *event, void *reserved) {
-    fp_hook_syscalln(__NR_openat, 4, 0, after_openat, 0);
-    fp_hook_syscalln(__NR_read, 3, 0, after_read, 0);
-    fp_hook_syscalln(__NR_uname, 1, 0, after_uname, 0);
+    hook_syscalln(__NR_openat, 4, 0, after_openat, 0);
+    hook_syscalln(__NR_read, 3, 0, after_read, 0);
+    hook_syscalln(__NR_uname, 1, 0, after_uname, 0);
     return 0;
 }
 
 static long spoof_exit(void *reserved) {
-    fp_unhook_syscalln(__NR_openat, 0, after_openat);
-    fp_unhook_syscalln(__NR_read, 0, after_read);
-    fp_unhook_syscalln(__NR_uname, 0, after_uname);
+    unhook_syscalln(__NR_openat, 0, after_openat);
+    unhook_syscalln(__NR_read, 0, after_read);
+    unhook_syscalln(__NR_uname, 0, after_uname);
     return 0;
 }
 
