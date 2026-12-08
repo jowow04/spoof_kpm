@@ -7,7 +7,7 @@ LD := $(TARGET_COMPILE)ld
 INCLUDE_DIRS := . include patch/include linux/include linux/arch/arm64/include linux/tools/arch/arm64/include
 INCLUDE_FLAGS := $(foreach dir,$(INCLUDE_DIRS),-I$(KP_DIR)/kernel/$(dir))
 
-CFLAGS := $(INCLUDE_FLAGS) -nostdinc -fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-common -Os -Wall -D__KPM__
+CFLAGS := $(INCLUDE_FLAGS) -nostdinc -mcmodel=large -fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-builtin -fno-common -Os -Wall -D__KPM__
 
 all: spoof_kpm.kpm
 
