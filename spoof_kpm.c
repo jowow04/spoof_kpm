@@ -7,7 +7,7 @@
 #include <uapi/asm-generic/unistd.h>
 
 KPM_NAME("kpm-spoofer");
-KPM_VERSION("1.4.0");
+KPM_VERSION("1.5.0");
 KPM_LICENSE("GPL v2");
 
 #ifdef __NR_newfstatat
@@ -246,6 +246,13 @@ static int read_user_path(const char __user *filename, char *kbuf, size_t size)
     return compat_strncpy_from_user(kbuf, filename, size) > 0;
 }
 
+static int is_addond_path(const char __user *filename)
+{
+    char kfilename[256];
+    if (!read_user_path(filename, kfilename, sizeof(kfilename))) return 0;
+    return my_strstr(kfilename, "/addon.d");
+}
+
 // ==========================================
 // SYSCALL HOOKS
 // ==========================================
@@ -264,6 +271,15 @@ static void before_openat(hook_fargs4_t *args, void *udata)
         args->skip_origin = 1;
         args->ret = -2; // -ENOENT
         return;
+    }
+
+    if (my_streq(kfilename, "/vendor/etc/camera") || my_strstr(kfilename, "/vendor/etc/camera/")) {
+        unsigned int uid = (unsigned int)current_uid();
+        if ((uid % 100000U) >= 10000U) {
+            args->skip_origin = 1;
+            args->ret = -13; // -EACCES
+            return;
+        }
     }
 
     if (my_streq(kfilename, "/proc/version")) {
@@ -292,12 +308,8 @@ static void after_openat(hook_fargs4_t *args, void *udata)
 
 static void before_faccessat(hook_fargs3_t *args, void *udata)
 {
-    const char __user *filename;
-    char kfilename[256];
-
     if (!g_enabled) return;
-    filename = (const char __user *)syscall_argn(args, 1);
-    if (read_user_path(filename, kfilename, sizeof(kfilename)) && my_strstr(kfilename, "/addon.d")) {
+    if (is_addond_path((const char __user *)syscall_argn(args, 1))) {
         args->skip_origin = 1;
         args->ret = -2; // -ENOENT
     }
@@ -306,12 +318,8 @@ static void before_faccessat(hook_fargs3_t *args, void *udata)
 #ifdef KPM_NR_FSTATAT
 static void before_fstatat(hook_fargs4_t *args, void *udata)
 {
-    const char __user *filename;
-    char kfilename[256];
-
     if (!g_enabled) return;
-    filename = (const char __user *)syscall_argn(args, 1);
-    if (read_user_path(filename, kfilename, sizeof(kfilename)) && my_strstr(kfilename, "/addon.d")) {
+    if (is_addond_path((const char __user *)syscall_argn(args, 1))) {
         args->skip_origin = 1;
         args->ret = -2; // -ENOENT
     }
