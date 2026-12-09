@@ -7,8 +7,14 @@
 #include <uapi/asm-generic/unistd.h>
 
 KPM_NAME("kpm-spoofer");
-KPM_VERSION("1.3.0");
+KPM_VERSION("1.4.0");
 KPM_LICENSE("GPL v2");
+
+#ifdef __NR_newfstatat
+#define KPM_NR_FSTATAT __NR_newfstatat
+#elif defined(__NR3264_fstatat)
+#define KPM_NR_FSTATAT __NR3264_fstatat
+#endif
 
 // ==========================================
 // HELPER STRING MANDIRI (Tanpa libc / -nostdinc)
@@ -89,12 +95,14 @@ struct my_utsname {
 
 static int g_enabled = 1;
 static char g_brand[64] = "Xiaomi";
-static char g_model[64] = "Redmi Note 8";
-static char g_device[64] = "ginkgo";
+static char g_model[64] = "Redmi Note 7";
+static char g_device[64] = "lavender";
 static char g_android_ver[16] = "10";
-static char g_fingerprint[256] = "xiaomi/ginkgo/ginkgo:10/QKQ1.200114.002/V12.0.4.0.QCOMIXM:user/release-keys";
-static char g_krelease[65] = "4.14.117-perf-g5e6f7a8";
+static char g_fingerprint[256] = "xiaomi/lavender/lavender:10/QKQ1.190910.002/V12.5.1.0.QFGMIXM:user/release-keys";
+static char g_krelease[65] = "4.4.205-perf-g7a8b9c0";
 static char g_soc_serial[32] = "29481057";
+static char g_soc_machine[32] = "SDM660";
+static char g_soc_id[16] = "317";
 
 static char fake_build_prop[1024] = {0};
 static size_t g_build_prop_len = 0;
@@ -105,11 +113,23 @@ static size_t g_proc_version_len = 0;
 static char fake_soc_serial[36] = {0};
 static size_t g_soc_serial_len = 0;
 
-// 0=normal, 1=build.prop, 2=/proc/version, 3=EOF, 4=soc0/serial_number
+static char fake_soc_machine[36] = {0};
+static size_t g_soc_machine_len = 0;
+
+static char fake_soc_id[20] = {0};
+static size_t g_soc_id_len = 0;
+
+static char fake_cpuinfo[2560] = {0};
+static size_t g_cpuinfo_len = 0;
+
+// 0=normal, 1=build.prop, 2=/proc/version, 3=soc_serial, 4=soc_machine, 5=soc_id, 6=cpuinfo
 static int target_fds[1024] = {0};
+static size_t fd_offset[1024] = {0};
 
 static void rebuild_spoof_buffers(void)
 {
+    int core;
+
     fake_build_prop[0] = '\0';
     my_strlcat(fake_build_prop, "ro.product.brand=", sizeof(fake_build_prop));
     my_strlcat(fake_build_prop, g_brand, sizeof(fake_build_prop));
@@ -134,6 +154,37 @@ static void rebuild_spoof_buffers(void)
     my_strlcat(fake_soc_serial, g_soc_serial, sizeof(fake_soc_serial));
     my_strlcat(fake_soc_serial, "\n", sizeof(fake_soc_serial));
     g_soc_serial_len = my_strlen(fake_soc_serial);
+
+    fake_soc_machine[0] = '\0';
+    my_strlcat(fake_soc_machine, g_soc_machine, sizeof(fake_soc_machine));
+    my_strlcat(fake_soc_machine, "\n", sizeof(fake_soc_machine));
+    g_soc_machine_len = my_strlen(fake_soc_machine);
+
+    fake_soc_id[0] = '\0';
+    my_strlcat(fake_soc_id, g_soc_id, sizeof(fake_soc_id));
+    my_strlcat(fake_soc_id, "\n", sizeof(fake_soc_id));
+    g_soc_id_len = my_strlen(fake_soc_id);
+
+    fake_cpuinfo[0] = '\0';
+    for (core = 0; core < 8; core++) {
+        char num[2];
+        num[0] = (char)('0' + core);
+        num[1] = '\0';
+
+        my_strlcat(fake_cpuinfo, "processor\t: ", sizeof(fake_cpuinfo));
+        my_strlcat(fake_cpuinfo, num, sizeof(fake_cpuinfo));
+        my_strlcat(fake_cpuinfo, "\nBogoMIPS\t: 38.40\n", sizeof(fake_cpuinfo));
+        my_strlcat(fake_cpuinfo, "Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32\n", sizeof(fake_cpuinfo));
+        my_strlcat(fake_cpuinfo, "CPU implementer\t: 0x51\n", sizeof(fake_cpuinfo));
+        my_strlcat(fake_cpuinfo, "CPU architecture: 8\n", sizeof(fake_cpuinfo));
+        my_strlcat(fake_cpuinfo, "CPU variant\t: 0xa\n", sizeof(fake_cpuinfo));
+        my_strlcat(fake_cpuinfo, core < 4 ? "CPU part\t: 0x801\n" : "CPU part\t: 0x800\n", sizeof(fake_cpuinfo));
+        my_strlcat(fake_cpuinfo, "CPU revision\t: 2\n\n", sizeof(fake_cpuinfo));
+    }
+    my_strlcat(fake_cpuinfo, "Hardware\t: Qualcomm Technologies, Inc ", sizeof(fake_cpuinfo));
+    my_strlcat(fake_cpuinfo, g_soc_machine, sizeof(fake_cpuinfo));
+    my_strlcat(fake_cpuinfo, "\n", sizeof(fake_cpuinfo));
+    g_cpuinfo_len = my_strlen(fake_cpuinfo);
 }
 
 static void reply_user(char *__user out_msg, int outlen, const char *msg)
@@ -145,13 +196,13 @@ static void reply_user(char *__user out_msg, int outlen, const char *msg)
     compat_copy_to_user(out_msg, msg, len);
 }
 
-// Format: set|brand|model|device|ver|fp|krel[|soc_serial]
+// Format: set|brand|model|device|ver|fp|krel[|soc_serial[|soc_machine[|soc_id]]]
 static int parse_and_set_profile(const char *arg_str)
 {
     const char *p = arg_str;
     int idx;
 
-    for (idx = 0; idx < 7; idx++) {
+    for (idx = 0; idx < 9; idx++) {
         char *dst;
         size_t cap;
         size_t j = 0;
@@ -163,7 +214,9 @@ static int parse_and_set_profile(const char *arg_str)
         case 3: dst = g_android_ver; cap = sizeof(g_android_ver); break;
         case 4: dst = g_fingerprint; cap = sizeof(g_fingerprint); break;
         case 5: dst = g_krelease; cap = sizeof(g_krelease); break;
-        default: dst = g_soc_serial; cap = sizeof(g_soc_serial); break;
+        case 6: dst = g_soc_serial; cap = sizeof(g_soc_serial); break;
+        case 7: dst = g_soc_machine; cap = sizeof(g_soc_machine); break;
+        default: dst = g_soc_id; cap = sizeof(g_soc_id); break;
         }
 
         while (*p && *p != '|') {
@@ -176,15 +229,21 @@ static int parse_and_set_profile(const char *arg_str)
 
         if (*p == '|') {
             p++;
-        } else if (idx == 5) {
-            break; // field 7 (soc_serial) opsional
-        } else if (idx < 5) {
+        } else if (idx >= 5) {
+            break; // field 7-9 opsional
+        } else {
             return -1;
         }
     }
 
     rebuild_spoof_buffers();
     return 0;
+}
+
+static int read_user_path(const char __user *filename, char *kbuf, size_t size)
+{
+    if (!filename) return 0;
+    return compat_strncpy_from_user(kbuf, filename, size) > 0;
 }
 
 // ==========================================
@@ -199,14 +258,26 @@ static void before_openat(hook_fargs4_t *args, void *udata)
     if (!g_enabled) return;
 
     filename = (const char __user *)syscall_argn(args, 1);
-    if (filename && compat_strncpy_from_user(kfilename, filename, sizeof(kfilename)) > 0) {
-        if (my_streq(kfilename, "/proc/version")) {
-            args->local.data0 = 2;
-        } else if (my_streq(kfilename, "/sys/devices/soc0/serial_number")) {
-            args->local.data0 = 4;
-        } else if (my_strstr(kfilename, "build.prop")) {
-            args->local.data0 = 1;
-        }
+    if (!read_user_path(filename, kfilename, sizeof(kfilename))) return;
+
+    if (my_strstr(kfilename, "/addon.d")) {
+        args->skip_origin = 1;
+        args->ret = -2; // -ENOENT
+        return;
+    }
+
+    if (my_streq(kfilename, "/proc/version")) {
+        args->local.data0 = 2;
+    } else if (my_streq(kfilename, "/sys/devices/soc0/serial_number")) {
+        args->local.data0 = 3;
+    } else if (my_streq(kfilename, "/sys/devices/soc0/machine")) {
+        args->local.data0 = 4;
+    } else if (my_streq(kfilename, "/sys/devices/soc0/soc_id")) {
+        args->local.data0 = 5;
+    } else if (my_streq(kfilename, "/proc/cpuinfo")) {
+        args->local.data0 = 6;
+    } else if (my_strstr(kfilename, "build.prop")) {
+        args->local.data0 = 1;
     }
 }
 
@@ -215,8 +286,37 @@ static void after_openat(hook_fargs4_t *args, void *udata)
     long fd = (long)args->ret;
     if (fd >= 0 && fd < 1024) {
         target_fds[fd] = (int)args->local.data0;
+        fd_offset[fd] = 0;
     }
 }
+
+static void before_faccessat(hook_fargs3_t *args, void *udata)
+{
+    const char __user *filename;
+    char kfilename[256];
+
+    if (!g_enabled) return;
+    filename = (const char __user *)syscall_argn(args, 1);
+    if (read_user_path(filename, kfilename, sizeof(kfilename)) && my_strstr(kfilename, "/addon.d")) {
+        args->skip_origin = 1;
+        args->ret = -2; // -ENOENT
+    }
+}
+
+#ifdef KPM_NR_FSTATAT
+static void before_fstatat(hook_fargs4_t *args, void *udata)
+{
+    const char __user *filename;
+    char kfilename[256];
+
+    if (!g_enabled) return;
+    filename = (const char __user *)syscall_argn(args, 1);
+    if (read_user_path(filename, kfilename, sizeof(kfilename)) && my_strstr(kfilename, "/addon.d")) {
+        args->skip_origin = 1;
+        args->ret = -2; // -ENOENT
+    }
+}
+#endif
 
 static void after_read(hook_fargs3_t *args, void *udata)
 {
@@ -227,6 +327,8 @@ static void after_read(hook_fargs3_t *args, void *udata)
     size_t count;
     const char *src = NULL;
     size_t slen = 0;
+    size_t off;
+    size_t rem;
 
     if (fd < 0 || fd >= 1024) return;
     kind = target_fds[fd];
@@ -234,17 +336,30 @@ static void after_read(hook_fargs3_t *args, void *udata)
 
     if (!g_enabled) {
         target_fds[fd] = 0;
-        return;
-    }
-
-    if (kind == 3) {
-        args->ret = 0;
+        fd_offset[fd] = 0;
         return;
     }
 
     ret = (long)args->ret;
-    if (ret <= 0) {
+    if (ret < 0) {
         target_fds[fd] = 0;
+        fd_offset[fd] = 0;
+        return;
+    }
+
+    switch (kind) {
+    case 1: src = fake_build_prop; slen = g_build_prop_len; break;
+    case 2: src = fake_proc_version; slen = g_proc_version_len; break;
+    case 3: src = fake_soc_serial; slen = g_soc_serial_len; break;
+    case 4: src = fake_soc_machine; slen = g_soc_machine_len; break;
+    case 5: src = fake_soc_id; slen = g_soc_id_len; break;
+    case 6: src = fake_cpuinfo; slen = g_cpuinfo_len; break;
+    default: return;
+    }
+
+    off = fd_offset[fd];
+    if (off >= slen) {
+        args->ret = 0;
         return;
     }
 
@@ -252,28 +367,16 @@ static void after_read(hook_fargs3_t *args, void *udata)
     count = (size_t)syscall_argn(args, 2);
     if (!buf || count == 0) return;
 
-    if (kind == 1) {
-        src = fake_build_prop;
-        slen = g_build_prop_len;
-    } else if (kind == 2) {
-        src = fake_proc_version;
-        slen = g_proc_version_len;
-    } else if (kind == 4) {
-        src = fake_soc_serial;
-        slen = g_soc_serial_len;
-    }
+    rem = slen - off;
+    if (count > rem) count = rem;
 
-    if (src && slen > 0) {
-        int copied;
-        if (count > slen) count = slen;
-        copied = compat_copy_to_user(buf, src, count);
+    {
+        int copied = compat_copy_to_user(buf, src + off, count);
         if (copied > 0) {
+            fd_offset[fd] = off + (size_t)copied;
             args->ret = copied;
-            target_fds[fd] = 3;
-            return;
         }
     }
-    target_fds[fd] = 0;
 }
 
 static void before_close(hook_fargs1_t *args, void *udata)
@@ -281,6 +384,7 @@ static void before_close(hook_fargs1_t *args, void *udata)
     int fd = (int)syscall_argn(args, 0);
     if (fd >= 0 && fd < 1024 && target_fds[fd] != 0) {
         target_fds[fd] = 0;
+        fd_offset[fd] = 0;
     }
 }
 
@@ -334,7 +438,7 @@ static long spoof_ctl0(const char *ctl_args, char *__user out_msg, int outlen)
         my_strlcat(msg, "|", sizeof(msg));
         my_strlcat(msg, g_model, sizeof(msg));
         my_strlcat(msg, "|", sizeof(msg));
-        my_strlcat(msg, g_krelease, sizeof(msg));
+        my_strlcat(msg, g_soc_machine, sizeof(msg));
         reply_user(out_msg, outlen, msg);
         return 0;
     }
@@ -345,7 +449,7 @@ static long spoof_ctl0(const char *ctl_args, char *__user out_msg, int outlen)
             reply_user(out_msg, outlen, "OK");
             return 0;
         }
-        reply_user(out_msg, outlen, "ERR: format set|brand|model|device|ver|fp|krel");
+        reply_user(out_msg, outlen, "ERR: bad format");
         return -1;
     }
 
@@ -364,6 +468,10 @@ static long spoof_init(const char *args, const char *event, void *reserved)
     hook_syscalln(__NR_read, 3, NULL, after_read, NULL);
     hook_syscalln(__NR_close, 1, before_close, NULL, NULL);
     hook_syscalln(__NR_uname, 1, NULL, after_uname, NULL);
+    hook_syscalln(__NR_faccessat, 3, before_faccessat, NULL, NULL);
+#ifdef KPM_NR_FSTATAT
+    hook_syscalln(KPM_NR_FSTATAT, 4, before_fstatat, NULL, NULL);
+#endif
     return 0;
 }
 
@@ -373,6 +481,10 @@ static long spoof_exit(void *reserved)
     unhook_syscalln(__NR_read, NULL, after_read);
     unhook_syscalln(__NR_close, before_close, NULL);
     unhook_syscalln(__NR_uname, NULL, after_uname);
+    unhook_syscalln(__NR_faccessat, before_faccessat, NULL);
+#ifdef KPM_NR_FSTATAT
+    unhook_syscalln(KPM_NR_FSTATAT, before_fstatat, NULL);
+#endif
     return 0;
 }
 
