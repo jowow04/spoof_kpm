@@ -7,7 +7,7 @@
 #include <uapi/asm-generic/unistd.h>
 
 KPM_NAME("kpm-spoofer");
-KPM_VERSION("1.5.0");
+KPM_VERSION("1.6.0");
 KPM_LICENSE("GPL v2");
 
 #ifdef __NR_newfstatat
@@ -17,7 +17,7 @@ KPM_LICENSE("GPL v2");
 #endif
 
 // ==========================================
-// HELPER STRING MANDIRI (Tanpa libc / -nostdinc)
+// HELPER MANDIRI (Tanpa libc / -nostdinc)
 // ==========================================
 static size_t my_strlen(const char *s)
 {
@@ -26,20 +26,26 @@ static size_t my_strlen(const char *s)
     return n;
 }
 
-static int my_strstr(const char *haystack, const char *needle)
+static long my_find(const char *haystack, const char *needle)
 {
-    if (!haystack || !needle) return 0;
-    while (*haystack) {
-        const char *h = haystack;
+    const char *p = haystack;
+    if (!haystack || !needle || !*needle) return -1;
+    while (*p) {
+        const char *h = p;
         const char *n = needle;
         while (*h && *n && *h == *n) {
             h++;
             n++;
         }
-        if (!*n) return 1;
-        haystack++;
+        if (!*n) return (long)(p - haystack);
+        p++;
     }
-    return 0;
+    return -1;
+}
+
+static int my_strstr(const char *haystack, const char *needle)
+{
+    return my_find(haystack, needle) >= 0;
 }
 
 static int my_streq(const char *a, const char *b)
@@ -54,13 +60,21 @@ static int my_streq(const char *a, const char *b)
 
 static int my_strncmp(const char *a, const char *b, size_t n)
 {
-    size_t i = 0;
+    size_t i;
     for (i = 0; i < n; i++) {
         if (a[i] != b[i] || !a[i] || !b[i]) {
             return (unsigned char)a[i] - (unsigned char)b[i];
         }
     }
     return 0;
+}
+
+static int my_strend(const char *s, const char *suf)
+{
+    size_t slen = my_strlen(s);
+    size_t ulen = my_strlen(suf);
+    if (slen < ulen) return 0;
+    return my_streq(s + (slen - ulen), suf);
 }
 
 static void my_strlcpy(char *dst, const char *src, size_t size)
@@ -79,6 +93,12 @@ static void my_strlcat(char *dst, const char *src, size_t size)
     size_t dlen = my_strlen(dst);
     if (dlen >= size) return;
     my_strlcpy(dst + dlen, src, size - dlen);
+}
+
+static int is_uid_app(void)
+{
+    unsigned int uid = (unsigned int)current_uid();
+    return (uid % 100000U) >= 10000U;
 }
 
 // ==========================================
@@ -122,7 +142,7 @@ static size_t g_soc_id_len = 0;
 static char fake_cpuinfo[2560] = {0};
 static size_t g_cpuinfo_len = 0;
 
-// 0=normal, 1=build.prop, 2=/proc/version, 3=soc_serial, 4=soc_machine, 5=soc_id, 6=cpuinfo
+// 0=normal, 1=build.prop, 2=/proc/version, 3=soc_serial, 4=soc_machine, 5=soc_id, 6=cpuinfo, 7=mounts/mountinfo
 static int target_fds[1024] = {0};
 static size_t fd_offset[1024] = {0};
 
@@ -141,7 +161,9 @@ static void rebuild_spoof_buffers(void)
     my_strlcat(fake_build_prop, g_android_ver, sizeof(fake_build_prop));
     my_strlcat(fake_build_prop, "\nro.build.fingerprint=", sizeof(fake_build_prop));
     my_strlcat(fake_build_prop, g_fingerprint, sizeof(fake_build_prop));
-    my_strlcat(fake_build_prop, "\n", sizeof(fake_build_prop));
+    my_strlcat(fake_build_prop, "\nro.build.flavor=", sizeof(fake_build_prop));
+    my_strlcat(fake_build_prop, g_device, sizeof(fake_build_prop));
+    my_strlcat(fake_build_prop, "-user\nro.build.tags=release-keys\nro.build.type=user\nro.build.user=android-build\n", sizeof(fake_build_prop));
     g_build_prop_len = my_strlen(fake_build_prop);
 
     fake_proc_version[0] = '\0';
@@ -230,7 +252,7 @@ static int parse_and_set_profile(const char *arg_str)
         if (*p == '|') {
             p++;
         } else if (idx >= 5) {
-            break; // field 7-9 opsional
+            break;
         } else {
             return -1;
         }
@@ -246,11 +268,62 @@ static int read_user_path(const char __user *filename, char *kbuf, size_t size)
     return compat_strncpy_from_user(kbuf, filename, size) > 0;
 }
 
-static int is_addond_path(const char __user *filename)
+static int is_hidden_rom_str(const char *p)
+{
+    if (my_strstr(p, "/addon.d")) return 1;
+    if (my_strstr(p, "/nad-")) return 1;
+    if (my_strstr(p, "custom-livedisplay")) return 1;
+    if (my_strstr(p, "wlfx0recovery")) return 1;
+    return 0;
+}
+
+static int is_hidden_rom_user_path(const char __user *filename)
 {
     char kfilename[256];
     if (!read_user_path(filename, kfilename, sizeof(kfilename))) return 0;
-    return my_strstr(kfilename, "/addon.d");
+    return is_hidden_rom_str(kfilename);
+}
+
+static void mask_adb_mounts(char __user *buf, long ret)
+{
+    char kbuf[512];
+    long off = 0;
+
+    if (!buf || ret <= 0) return;
+
+    while (off < ret) {
+        long rem = ret - off;
+        long chunk = rem > 511 ? 511 : rem;
+        long copied = compat_strncpy_from_user(kbuf, buf + off, chunk);
+        long pos;
+
+        if (copied <= 0) break;
+        if (copied > chunk) copied = chunk;
+        kbuf[copied] = '\0';
+
+        pos = my_find(kbuf, "adb /dev/usb-ffs/adb");
+        if (pos >= 0) {
+            compat_copy_to_user(buf + off + pos, "ffs", 3);
+            compat_copy_to_user(buf + off + pos + 17, "ffs", 3);
+            kbuf[pos] = 'f'; kbuf[pos + 1] = 'f'; kbuf[pos + 2] = 's';
+            kbuf[pos + 17] = 'f'; kbuf[pos + 18] = 'f'; kbuf[pos + 19] = 's';
+        }
+
+        pos = my_find(kbuf, "/dev/usb-ffs/adb");
+        if (pos >= 0) {
+            compat_copy_to_user(buf + off + pos + 13, "ffs", 3);
+            kbuf[pos + 13] = 'f'; kbuf[pos + 14] = 'f'; kbuf[pos + 15] = 's';
+        }
+
+        pos = my_find(kbuf, "functionfs adb");
+        if (pos >= 0) {
+            compat_copy_to_user(buf + off + pos + 11, "ffs", 3);
+            kbuf[pos + 11] = 'f'; kbuf[pos + 12] = 'f'; kbuf[pos + 13] = 's';
+        }
+
+        if (rem <= 511) break;
+        off += 480;
+    }
 }
 
 // ==========================================
@@ -260,6 +333,7 @@ static void before_openat(hook_fargs4_t *args, void *udata)
 {
     const char __user *filename;
     char kfilename[256];
+    int app;
 
     args->local.data0 = 0;
     if (!g_enabled) return;
@@ -267,19 +341,24 @@ static void before_openat(hook_fargs4_t *args, void *udata)
     filename = (const char __user *)syscall_argn(args, 1);
     if (!read_user_path(filename, kfilename, sizeof(kfilename))) return;
 
-    if (my_strstr(kfilename, "/addon.d")) {
+    app = is_uid_app();
+
+    if (app && is_hidden_rom_str(kfilename)) {
         args->skip_origin = 1;
         args->ret = -2; // -ENOENT
         return;
     }
 
-    if (my_streq(kfilename, "/vendor/etc/camera") || my_strstr(kfilename, "/vendor/etc/camera/")) {
-        unsigned int uid = (unsigned int)current_uid();
-        if ((uid % 100000U) >= 10000U) {
-            args->skip_origin = 1;
-            args->ret = -13; // -EACCES
-            return;
-        }
+    if (app && (my_streq(kfilename, "/vendor/etc/camera") || my_strstr(kfilename, "/vendor/etc/camera/"))) {
+        args->skip_origin = 1;
+        args->ret = -13; // -EACCES
+        return;
+    }
+
+    if (app && my_strncmp(kfilename, "/proc/", 6) == 0 &&
+        (my_strend(kfilename, "/mounts") || my_strend(kfilename, "/mountinfo"))) {
+        args->local.data0 = 7;
+        return;
     }
 
     if (my_streq(kfilename, "/proc/version")) {
@@ -308,8 +387,8 @@ static void after_openat(hook_fargs4_t *args, void *udata)
 
 static void before_faccessat(hook_fargs3_t *args, void *udata)
 {
-    if (!g_enabled) return;
-    if (is_addond_path((const char __user *)syscall_argn(args, 1))) {
+    if (!g_enabled || !is_uid_app()) return;
+    if (is_hidden_rom_user_path((const char __user *)syscall_argn(args, 1))) {
         args->skip_origin = 1;
         args->ret = -2; // -ENOENT
     }
@@ -318,8 +397,8 @@ static void before_faccessat(hook_fargs3_t *args, void *udata)
 #ifdef KPM_NR_FSTATAT
 static void before_fstatat(hook_fargs4_t *args, void *udata)
 {
-    if (!g_enabled) return;
-    if (is_addond_path((const char __user *)syscall_argn(args, 1))) {
+    if (!g_enabled || !is_uid_app()) return;
+    if (is_hidden_rom_user_path((const char __user *)syscall_argn(args, 1))) {
         args->skip_origin = 1;
         args->ret = -2; // -ENOENT
     }
@@ -349,9 +428,18 @@ static void after_read(hook_fargs3_t *args, void *udata)
     }
 
     ret = (long)args->ret;
-    if (ret < 0) {
-        target_fds[fd] = 0;
-        fd_offset[fd] = 0;
+    if (ret <= 0) {
+        if (ret < 0) {
+            target_fds[fd] = 0;
+            fd_offset[fd] = 0;
+        }
+        return;
+    }
+
+    buf = (char __user *)syscall_argn(args, 1);
+
+    if (kind == 7) {
+        mask_adb_mounts(buf, ret);
         return;
     }
 
@@ -371,7 +459,6 @@ static void after_read(hook_fargs3_t *args, void *udata)
         return;
     }
 
-    buf = (char __user *)syscall_argn(args, 1);
     count = (size_t)syscall_argn(args, 2);
     if (!buf || count == 0) return;
 
