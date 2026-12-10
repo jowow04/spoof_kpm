@@ -7,7 +7,7 @@
 #include <uapi/asm-generic/unistd.h>
 
 KPM_NAME("kpm-spoofer");
-KPM_VERSION("1.6.0");
+KPM_VERSION("1.6.1");
 KPM_LICENSE("GPL v2");
 
 #ifdef __NR_newfstatat
@@ -274,6 +274,8 @@ static int is_hidden_rom_str(const char *p)
     if (my_strstr(p, "/nad-")) return 1;
     if (my_strstr(p, "custom-livedisplay")) return 1;
     if (my_strstr(p, "wlfx0recovery")) return 1;
+    if (my_strstr(p, "CustomDoze")) return 1;
+    if (my_strstr(p, "XiaomiParts")) return 1;
     return 0;
 }
 
@@ -284,7 +286,7 @@ static int is_hidden_rom_user_path(const char __user *filename)
     return is_hidden_rom_str(kfilename);
 }
 
-static void mask_adb_mounts(char __user *buf, long ret)
+static void mask_mounts(char __user *buf, long ret)
 {
     char kbuf[512];
     long off = 0;
@@ -321,6 +323,12 @@ static void mask_adb_mounts(char __user *buf, long ret)
             kbuf[pos + 11] = 'f'; kbuf[pos + 12] = 'f'; kbuf[pos + 13] = 's';
         }
 
+        pos = my_find(kbuf, "release_agent=/sbin/");
+        if (pos >= 0) {
+            compat_copy_to_user(buf + off + pos + 14, "/none/", 6);
+            kbuf[pos + 15] = 'n'; kbuf[pos + 16] = 'o'; kbuf[pos + 17] = 'n'; kbuf[pos + 18] = 'e';
+        }
+
         if (rem <= 511) break;
         off += 480;
     }
@@ -355,8 +363,9 @@ static void before_openat(hook_fargs4_t *args, void *udata)
         return;
     }
 
-    if (app && my_strncmp(kfilename, "/proc/", 6) == 0 &&
-        (my_strend(kfilename, "/mounts") || my_strend(kfilename, "/mountinfo"))) {
+    if (app && ((my_strncmp(kfilename, "/proc/", 6) == 0 &&
+        (my_strend(kfilename, "/mounts") || my_strend(kfilename, "/mountinfo"))) ||
+        my_streq(kfilename, "mounts") || my_streq(kfilename, "mountinfo"))) {
         args->local.data0 = 7;
         return;
     }
@@ -439,7 +448,7 @@ static void after_read(hook_fargs3_t *args, void *udata)
     buf = (char __user *)syscall_argn(args, 1);
 
     if (kind == 7) {
-        mask_adb_mounts(buf, ret);
+        mask_mounts(buf, ret);
         return;
     }
 
