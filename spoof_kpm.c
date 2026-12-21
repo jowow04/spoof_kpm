@@ -7,6 +7,9 @@
 #include <kputils.h>
 #include <linux/uaccess.h>
 #include <uapi/asm-generic/unistd.h>
+#include <linux/sched.h>
+#include <linux/sched/task.h>
+#include <asm/current.h>
 
 KPM_NAME("kpm-spoofer");
 KPM_VERSION("2.0.1");
