@@ -6,31 +6,26 @@
 #include <linux/uaccess.h>
 #include <uapi/asm-generic/unistd.h>
 
+#define SPOOF_VERSION "2.1.1"
+
 KPM_NAME("kpm-spoofer");
-KPM_VERSION("2.1.0");
+KPM_VERSION("2.1.1");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("user");
 KPM_DESCRIPTION("System and hardware spoofer");
 
 /*
- * Semantik compat_copy_to_user / compat_copy_from_user di <kputils.h>:
- *   0 = SDK mengembalikan jumlah byte BERHASIL disalin (>0 = sukses, 0 = gagal)
- *   1 = SDK mengikuti semantik kernel standar (0 = sukses penuh, >0 = byte GAGAL disalin)
+ * Copy mode:
+ *   1 = kernel-std: compat_copy_to_user returns 0 on full success, >0 = bytes NOT copied
+ *   2 = copied:     compat_copy_to_user returns bytes copied (count = full success, 0 = fail)
  *
- * Default 1 (kernel standard) karena itu yang paling umum di SDK.
- * Auto-detect via CTL "probe-copy": tulis pola, baca balik, bandingkan,
- * lalu set g_copy_mode_runtime. Setelah itu semua helper pakai mode yang benar.
+ * Default 2 karena probe-copy di device user menghasilkan r=4 untuk 4 byte.
+ * Auto-detect via CTL "probe-copy" tetap tersedia.
  */
 #ifndef KPM_COPY_MODE
 #define KPM_COPY_MODE 2
 #endif
 
-/*
- * Tracking key untuk g_track.
- * Default: ((int)current_uid()) — aman karena struct task_struct di SDK
- * KernelPatch hanya opaque (current->tgid tidak bisa di-dereference).
- * Override via Makefile jika SDK punya helper sendiri.
- */
 #ifdef TRACK_OWNER_ID_OVERRIDE
 #define TRACK_OWNER_ID() TRACK_OWNER_ID_OVERRIDE
 #define TRACK_OWNER_MODE "override"
@@ -207,10 +202,9 @@ static int my_parse_uint(const char *s, unsigned int *out)
     return 0;
 }
 
-/* Validasi format YYYY-MM-DD; terima juga empty (opsional) */
 static int is_valid_date_str(const char *s)
 {
-    if (!s || !s[0]) return 1;  /* optional */
+    if (!s || !s[0]) return 1;
     if (my_strlen(s) != 10) return 0;
     if (s[4] != '-' || s[7] != '-') return 0;
     for (int i = 0; i < 10; i++) {
@@ -331,14 +325,8 @@ static void get_cpu_topology(const char *soc, struct cpu_topo *t)
 }
 
 // ==========================================
-// COPY MODE DETECTION & NORMALISASI
+// COPY MODE + HELPER
 // ==========================================
-/*
- * g_copy_mode_runtime:
- *   0 = belum dideteksi (pakai KPM_COPY_MODE compile-time)
- *   1 = kernel standard (0 = sukses penuh, >0 = byte gagal disalin)
- *   2 = SDK copied (count = sukses, 0 = gagal)
- */
 static volatile int g_copy_mode_runtime = 0;
 
 static int get_copy_mode(void)
@@ -349,12 +337,8 @@ static int get_copy_mode(void)
 }
 
 /*
- * Semua caller menggunakan helper ini. Return:
- *   >= 0 : jumlah byte BERHASIL disalin (0..count)
- *   < 0  : errno (dari compat_copy_to_user bila negatif)
- *
- * Caller cek: `if (copied == count)` untuk sukses penuh.
- * `copied > 0` = partial success (jarang dipakai).
+ * Normalisasi hasil compat_copy_to_user ke "jumlah byte BERHASIL disalin".
+ * Return: >=0 (0..count) = byte tersalin, <0 = errno.
  */
 static long kpm_copy_to_user_bytes(void __user *dst, const void *src, size_t count)
 {
@@ -363,35 +347,41 @@ static long kpm_copy_to_user_bytes(void __user *dst, const void *src, size_t cou
     if (count == 0) return 0;
     mode = get_copy_mode();
     r = compat_copy_to_user(dst, src, count);
+    if (r < 0) return r;
     if (mode == 1) {
-        /* kernel std: r = byte gagal disalin; <0 = error */
-        if (r < 0) return r;
-        if ((size_t)r > count) return -1;
+        if ((size_t)r > count) return -14; /* -EFAULT */
         return (long)(count - (size_t)r);
     } else {
-        /* copied: r = byte berhasil disalin */
-        if (r < 0) return r;
         if ((size_t)r > count) return (long)count;
         return r;
     }
 }
 
+/*
+ * Baca data biner dari user via compat_strncpy_from_user (tidak ada compat_copy_from_user
+ * di kputils.h). Chunk-aware: satu panggilan bisa menyalin seluruh blok sampai NUL,
+ * lalu lanjut setelah byte NUL — jauh lebih cepat dari 1 byte per call dan aman untuk
+ * buffer biner yang berisi 0x00.
+ */
 static long kpm_copy_from_user_bytes(void *dst, const void __user *src, size_t count)
 {
-    long r;
-    int mode;
+    char *d = (char *)dst;
+    const char __user *s = (const char __user *)src;
+    size_t done = 0;
+
     if (count == 0) return 0;
-    mode = get_copy_mode();
-    r = compat_copy_from_user(dst, src, count);
-    if (mode == 1) {
+    while (done < count) {
+        long r = compat_strncpy_from_user(d + done, s + done, (long)(count - done));
         if (r < 0) return r;
-        if ((size_t)r > count) return -1;
-        return (long)(count - (size_t)r);
-    } else {
-        if (r < 0) return r;
-        if ((size_t)r > count) return (long)count;
-        return r;
+        if ((size_t)r >= count - done) {
+            done = count;
+            break;
+        }
+        /* r < count - done → NUL di posisi r */
+        d[done + (size_t)r] = '\0';
+        done += (size_t)r + 1;
     }
+    return (long)done;
 }
 
 // ==========================================
@@ -497,7 +487,6 @@ static int is_system_path(const char *p)
     if (my_strncmp(p, "/product/", 9) == 0)     return 1;
     if (my_strncmp(p, "/odm/", 5) == 0)         return 1;
     if (my_strncmp(p, "/oem/", 5) == 0)         return 1;
-    /* exact roots (tanpa trailing slash) */
     if (my_streq(p, "/system"))      return 1;
     if (my_streq(p, "/system_ext"))  return 1;
     if (my_streq(p, "/vendor"))      return 1;
@@ -525,7 +514,7 @@ static int is_uid_app(void)
 {
     unsigned int uid = (unsigned int)current_uid();
     if (uid == 0) return 0;
-    if (uid > 10000000U) return 0;   /* invalid/corrupt */
+    if (uid > 10000000U) return 0;
     if ((uid % 100000U) < 10000U) return 0;
     if (is_uid_allowed(uid)) return 0;
     return 1;
@@ -597,7 +586,6 @@ static struct spoof_profile g_prof = {
 static struct spoof_buffers g_bufs[BUF_SLOTS];
 static void * volatile g_active_buf = NULL;
 
-/* #5: spinlock dengan batas spin supaya tidak deadlock */
 static int profile_lock_acquire(void)
 {
     int spins = 0;
@@ -648,7 +636,7 @@ struct track_ent {
 
 static struct track_ent g_track[TRACK_CAP];
 static volatile int g_track_evict = 0;
-static volatile int g_track_hint = -1;  /* #15: fast-path cache */
+static volatile int g_track_hint = -1;
 
 static int track_try_update_existing(int owner, int fd, int kind)
 {
@@ -695,7 +683,6 @@ static void track_add(int owner, int fd, int kind)
             int idx = a32_fetch_add(&g_track_evict, 1) & (TRACK_CAP - 1);
             if (a32_cas_acq(&g_track[idx].state, SLOT_READY, SLOT_BUSY)) {
                 if (track_try_update_existing(owner, fd, kind)) {
-                    /* #6: JANGAN set SLOT_READY — itu zombie. Set EMPTY. */
                     a32_store_rel(&g_track[idx].state, SLOT_EMPTY);
                     return;
                 }
@@ -716,7 +703,6 @@ static int track_get(int owner, int fd, int *kind_out, size_t *offset_out)
     int hint = a32_load_acq(&g_track_hint);
     int i;
 
-    /* #15: fast-path — cek hint dulu */
     if (hint >= 0 && hint < TRACK_CAP) {
         if (a32_load_acq(&g_track[hint].state) == SLOT_READY) {
             if (a32_cas_acq(&g_track[hint].state, SLOT_READY, SLOT_BUSY)) {
@@ -731,7 +717,6 @@ static int track_get(int owner, int fd, int *kind_out, size_t *offset_out)
         }
     }
 
-    /* slow-path: full scan */
     for (i = 0; i < TRACK_CAP; i++) {
         if (a32_load_acq(&g_track[i].state) == SLOT_READY) {
             if (a32_cas_acq(&g_track[i].state, SLOT_READY, SLOT_BUSY)) {
@@ -958,13 +943,16 @@ static int rebuild_spoof_buffers_locked(const struct spoof_profile *p)
     return 0;
 }
 
-__attribute__((used)) static void reply_user(char *__user out_msg, int outlen, const char *msg)
+__attribute__((used)) static long reply_user(char *__user out_msg, int outlen, const char *msg)
 {
     size_t len;
-    if (!out_msg || outlen <= 0 || !msg) return;
+    long r;
+    if (!out_msg || outlen <= 0 || !msg) return -1;
     len = my_strlen(msg) + 1;
     if (len > (size_t)outlen) len = (size_t)outlen;
-    compat_copy_to_user(out_msg, msg, len);
+    r = kpm_copy_to_user_bytes(out_msg, msg, len);
+    if (r < 0) return -14;
+    return 0;
 }
 
 __attribute__((used)) static int parse_and_set_profile(const char *arg_str)
@@ -973,7 +961,6 @@ __attribute__((used)) static int parse_and_set_profile(const char *arg_str)
     const char *p = arg_str;
     int idx, ret;
 
-    /* #11: validasi minimal 6 field (5 pipe) */
     {
         int pipes = 0;
         const char *q;
@@ -1009,10 +996,9 @@ __attribute__((used)) static int parse_and_set_profile(const char *arg_str)
         else return -1;
     }
 
-    /* #8/#11/#40: validasi field kritis + fingerprint + date */
     if (!tmp.brand[0] || !tmp.model[0] || !tmp.device[0] ||
         !tmp.android_ver[0] || !tmp.fingerprint[0] || !tmp.krelease[0] ||
-        !tmp.soc_machine[0])
+        !tmp.soc_machine[0] || !tmp.soc_serial[0] || !tmp.soc_id[0])
         return -1;
     if (!fingerprint_valid(tmp.fingerprint))
         return -1;
@@ -1075,7 +1061,6 @@ static int is_susfs_hidden_str(const char *p)
     return 0;
 }
 
-/* #14: pakai path_prefix_match supaya /data/vendor/etc/camera bukan false positive */
 static int is_hidden_for_app(const char *p)
 {
     if (READ_ONCE_INT(g_block_vendor_camera) &&
@@ -1086,7 +1071,7 @@ static int is_hidden_for_app(const char *p)
 
 __attribute__((used)) static int is_hidden_rom_user_path(const char __user *filename)
 {
-    char kfilename[1024];   /* #38: 512 → 1024 */
+    char kfilename[1024];
     if (!read_user_path_raw(filename, kfilename, sizeof(kfilename))) return 0;
     if (kfilename[0] != '/' && path_contains_suspicious_component(kfilename))
         return 1;
@@ -1143,7 +1128,6 @@ static int is_build_prop_path(const char *p)
 // ==========================================
 // MOUNT MASK
 // ==========================================
-/* #3: terima klen eksplisit, guard bounds */
 static void mask_all_equal_len(char __user *ubuf, long off, char *kbuf, long klen,
                                const char *needle, const char *repl)
 {
@@ -1155,7 +1139,7 @@ static void mask_all_equal_len(char __user *ubuf, long off, char *kbuf, long kle
         long abs_pos = start + pos;
         size_t i;
         if (abs_pos + (long)nlen > klen) break;
-        compat_copy_to_user(ubuf + off + abs_pos, repl, nlen);
+        kpm_copy_to_user_bytes(ubuf + off + abs_pos, repl, nlen);
         for (i = 0; i < nlen; i++) kbuf[abs_pos + (long)i] = repl[i];
         start = abs_pos + (long)nlen;
     }
@@ -1176,13 +1160,12 @@ static void mask_mounts(char __user *buf, long ret)
         if (copied > chunk) copied = chunk;
         kbuf[copied] = '\0';
 
-        /* #3: explicit bounds check tiap pattern */
         start = 0;
         while ((pos = my_find(kbuf + start, "adb /dev/usb-ffs/adb")) >= 0) {
             long p = start + pos;
             if (p + 20 > copied) break;
-            compat_copy_to_user(buf + off + p, "ffs", 3);
-            compat_copy_to_user(buf + off + p + 17, "ffs", 3);
+            kpm_copy_to_user_bytes(buf + off + p, "ffs", 3);
+            kpm_copy_to_user_bytes(buf + off + p + 17, "ffs", 3);
             kbuf[p] = 'f'; kbuf[p+1] = 'f'; kbuf[p+2] = 's';
             kbuf[p+17] = 'f'; kbuf[p+18] = 'f'; kbuf[p+19] = 's';
             start = p + 20;
@@ -1191,7 +1174,7 @@ static void mask_mounts(char __user *buf, long ret)
         while ((pos = my_find(kbuf + start, "/dev/usb-ffs/adb")) >= 0) {
             long p = start + pos;
             if (p + 16 > copied) break;
-            compat_copy_to_user(buf + off + p + 13, "ffs", 3);
+            kpm_copy_to_user_bytes(buf + off + p + 13, "ffs", 3);
             kbuf[p+13] = 'f'; kbuf[p+14] = 'f'; kbuf[p+15] = 's';
             start = p + 16;
         }
@@ -1199,7 +1182,7 @@ static void mask_mounts(char __user *buf, long ret)
         while ((pos = my_find(kbuf + start, "functionfs adb")) >= 0) {
             long p = start + pos;
             if (p + 14 > copied) break;
-            compat_copy_to_user(buf + off + p + 11, "ffs", 3);
+            kpm_copy_to_user_bytes(buf + off + p + 11, "ffs", 3);
             kbuf[p+11] = 'f'; kbuf[p+12] = 'f'; kbuf[p+13] = 's';
             start = p + 14;
         }
@@ -1207,7 +1190,7 @@ static void mask_mounts(char __user *buf, long ret)
         while ((pos = my_find(kbuf + start, "release_agent=/sbin/")) >= 0) {
             long p = start + pos;
             if (p + 20 > copied) break;
-            compat_copy_to_user(buf + off + p + 14, "/none/", 6);
+            kpm_copy_to_user_bytes(buf + off + p + 14, "/none/", 6);
             kbuf[p+15] = 'n'; kbuf[p+16] = 'o'; kbuf[p+17] = 'n'; kbuf[p+18] = 'e';
             start = p + 20;
         }
@@ -1253,7 +1236,6 @@ static long spoof_uptime_buf(char __user *buf, long ret, size_t user_count,
         while (kbuf[i] >= '0' && kbuf[i] <= '9') i++;
     }
 
-    /* #12: cegah overflow signed long */
     if (sec > __LONG_MAX__ - g_uptime_offset_sec) return 0;
     sec += g_uptime_offset_sec;
 
@@ -1332,7 +1314,7 @@ static void classify_open(const char *kfilename, int app, int *kind_out)
 __attribute__((used)) static void before_openat(hook_fargs4_t *args, void *udata __attribute__((unused)))
 {
     const char __user *filename;
-    char kfilename[1024];   /* #38 */
+    char kfilename[1024];
     int app, kind;
 
     args->local.data0 = 0;
@@ -1430,7 +1412,12 @@ __attribute__((used)) static void before_read(hook_fargs3_t *args, void *udata _
 
     copied = kpm_copy_to_user_bytes(buf, src + off, count);
     release_active_buf(b);
-    if (copied <= 0) return;
+    if (copied <= 0) {
+        /* #2: jangan jatuh ke origin saat copy gagal total */
+        args->skip_origin = 1;
+        args->ret = (copied < 0) ? copied : -14;
+        return;
+    }
 
     track_set_offset(TRACK_OWNER_ID(), fd, off + (size_t)copied);
     args->skip_origin = 1;
@@ -1500,7 +1487,11 @@ __attribute__((used)) static void before_pread(hook_fargs4_t *args, void *udata 
 
     copied = kpm_copy_to_user_bytes(buf, src + pos, count);
     release_active_buf(b);
-    if (copied <= 0) return;
+    if (copied <= 0) {
+        args->skip_origin = 1;
+        args->ret = (copied < 0) ? copied : -14;
+        return;
+    }
 
     args->skip_origin = 1;
     args->ret = copied;
@@ -1535,36 +1526,49 @@ __attribute__((used)) static void after_pread(hook_fargs4_t *args, void *udata _
 }
 #endif
 
+/* #5: lseek handled di before untuk spoofed fd, skip origin sepenuhnya */
 #ifdef __NR_lseek
-__attribute__((used)) static void after_lseek(hook_fargs3_t *args, void *udata __attribute__((unused)))
+__attribute__((used)) static void before_lseek(hook_fargs3_t *args, void *udata __attribute__((unused)))
 {
     int fd = (int)syscall_argn(args, 0);
     long offset = (long)syscall_argn(args, 1);
     int whence = (int)syscall_argn(args, 2);
-    long new_off = (long)args->ret;
     int kind;
+    size_t cur_off = 0, slen = 0;
     struct spoof_buffers *b;
     const char *src;
-    size_t slen;
+    long new_off;
 
-    if (fd < 0 || new_off < 0 || !READ_ONCE_INT(g_enabled)) return;
-    if (!track_get(TRACK_OWNER_ID(), fd, &kind, NULL)) return;
+    if (fd < 0 || !READ_ONCE_INT(g_enabled)) return;
+    if (!track_get(TRACK_OWNER_ID(), fd, &kind, &cur_off)) return;
+    if (!(kind >= 1 && kind <= 6)) return;
 
-    /* #16: SEEK_END (2) pada file spoof → adjust return value ke fake size */
-    if (whence == 2 && kind != 7 && kind != 8 && kind < 11) {
-        b = acquire_active_buf();
-        if (b && get_fake_src(b, kind, &src, &slen)) {
-            long fake = (long)slen + offset;
-            if (fake < 0) fake = 0;
-            track_set_offset(TRACK_OWNER_ID(), fd, (size_t)fake);
-            args->ret = fake;
-        } else {
-            track_set_offset(TRACK_OWNER_ID(), fd, (size_t)new_off);
-        }
+    b = acquire_active_buf();
+    if (!b || !get_fake_src(b, kind, &src, &slen)) {
         release_active_buf(b);
-    } else {
-        track_set_offset(TRACK_OWNER_ID(), fd, (size_t)new_off);
+        return;
     }
+
+    if (whence == 0) {          /* SEEK_SET */
+        new_off = offset;
+    } else if (whence == 1) {   /* SEEK_CUR */
+        new_off = (long)cur_off + offset;
+    } else if (whence == 2) {   /* SEEK_END */
+        new_off = (long)slen + offset;
+    } else {
+        release_active_buf(b);
+        return;
+    }
+    release_active_buf(b);
+
+    if (new_off < 0) {
+        args->skip_origin = 1;
+        args->ret = -22; /* EINVAL */
+        return;
+    }
+    track_set_offset(TRACK_OWNER_ID(), fd, (size_t)new_off);
+    args->skip_origin = 1;
+    args->ret = new_off;
 }
 #endif
 
@@ -1589,9 +1593,6 @@ __attribute__((used)) static void after_dup3(hook_fargs3_t *args, void *udata __
     }
 }
 #endif
-
-/* #31: fcntl(F_DUPFD) tidak di-hook. Detektor bisa pakai fcntl untuk bypass.
- * Bypass sementara: hook fcntl dan parse cmd == F_DUPFD/F_DUPFD_CLOEXEC. */
 
 // ==========================================
 // GETDENTS64
@@ -1633,7 +1634,6 @@ __attribute__((used)) static void after_getdents64(hook_fargs3_t *args, void *ud
         if (kpm_copy_from_user_bytes(hdr, dirp + in_off, 19) != 19) break;
 
         reclen = (unsigned short)(hdr[16] | ((unsigned short)hdr[17] << 8));
-        /* #13: nama minimal 1 char + NUL = reclen >= 20 */
         if (reclen < 20 || in_off + (long)reclen > ret) break;
 
         namelen = reclen - 19;
@@ -1702,7 +1702,7 @@ __attribute__((used)) static void after_clock_gettime(hook_fargs2_t *args, void 
     if (!user_tp || (long)args->ret != 0) return;
     if (kpm_copy_from_user_bytes(ktp, user_tp, sizeof(ktp)) != (long)sizeof(ktp)) return;
     ktp[0] += g_uptime_offset_sec;
-    compat_copy_to_user(user_tp, ktp, sizeof(ktp));
+    kpm_copy_to_user_bytes(user_tp, ktp, sizeof(ktp));
 #else
     (void)args;
 #endif
@@ -1730,12 +1730,12 @@ __attribute__((used)) static void after_clock_gettime64(hook_fargs2_t *args, voi
     if (!user_tp || (long)args->ret != 0) return;
     if (kpm_copy_from_user_bytes(ktp, user_tp, sizeof(ktp)) != (long)sizeof(ktp)) return;
     ktp[0] += g_uptime_offset_sec;
-    compat_copy_to_user(user_tp, ktp, sizeof(ktp));
+    kpm_copy_to_user_bytes(user_tp, ktp, sizeof(ktp));
 }
 #endif
 
 // ==========================================
-// SYSINFO (uptime only — limitation: procs/loads tidak di-spoof)
+// SYSINFO (spoof uptime, loads, procs)
 // ==========================================
 #ifdef __NR_sysinfo
 __attribute__((used)) static void before_sysinfo(hook_fargs1_t *args, void *udata __attribute__((unused)))
@@ -1749,11 +1749,34 @@ __attribute__((used)) static void after_sysinfo(hook_fargs1_t *args, void *udata
 {
 #if __SIZEOF_LONG__ == 8
     void __user *info = (void __user *)args->local.data0;
+    unsigned char raw[112];
     long upt;
+    unsigned long loads[3];
+    unsigned short procs;
+
     if (!info || (long)args->ret != 0) return;
-    if (kpm_copy_from_user_bytes(&upt, info, sizeof(upt)) != (long)sizeof(upt)) return;
-    upt += g_uptime_offset_sec;
-    kpm_copy_to_user_bytes(info, &upt, sizeof(upt));
+
+    if (kpm_copy_from_user_bytes(raw, info, sizeof(raw)) == (long)sizeof(raw)) {
+        my_memcpy(&upt, raw + 0, sizeof(upt));
+        my_memcpy(loads, raw + 8, sizeof(loads));
+        my_memcpy(&procs, raw + 80, sizeof(procs));
+
+        upt += g_uptime_offset_sec;
+        loads[0] = (4UL << 16) + (unsigned long)(g_uptime_offset_sec & 0xFFFF);
+        loads[1] = (3UL << 16);
+        loads[2] = (3UL << 16);
+        procs = (unsigned short)(500 + (g_uptime_offset_sec % 300));
+
+        my_memcpy(raw + 0, &upt, sizeof(upt));
+        my_memcpy(raw + 8, loads, sizeof(loads));
+        my_memcpy(raw + 80, &procs, sizeof(procs));
+
+        kpm_copy_to_user_bytes(info, raw, sizeof(raw));
+    } else {
+        if (kpm_copy_from_user_bytes(&upt, info, sizeof(upt)) != (long)sizeof(upt)) return;
+        upt += g_uptime_offset_sec;
+        kpm_copy_to_user_bytes(info, &upt, sizeof(upt));
+    }
 #else
     (void)args;
 #endif
@@ -1788,21 +1811,37 @@ __attribute__((used)) static void after_uname(hook_fargs1_t *args, void *udata _
             if (len > 64) len = 64;
             for (i = 0; i < 65; i++) buf[i] = 0;
             for (i = 0; i < len; i++) buf[i] = b->krelease[i];
-            compat_copy_to_user(name->release, buf, sizeof(buf));
+            kpm_copy_to_user_bytes(name->release, buf, sizeof(buf));
         }
-        /* #10: version konsisten dengan sec_patch */
+
         for (i = 0; i < 65; i++) buf[i] = 0;
         my_strlcat(buf, "#1 SMP PREEMPT", sizeof(buf));
         if (b->sec_patch[0]) {
+            unsigned long t = (unsigned long)g_uptime_offset_sec;
+            int hh = (int)((t / 3600UL) % 24UL);
+            int mm = (int)((t / 60UL) % 60UL);
+            int ss = (int)(t % 60UL);
+            char tbuf[16];
+            tbuf[0] = (char)('0' + hh / 10);
+            tbuf[1] = (char)('0' + hh % 10);
+            tbuf[2] = ':';
+            tbuf[3] = (char)('0' + mm / 10);
+            tbuf[4] = (char)('0' + mm % 10);
+            tbuf[5] = ':';
+            tbuf[6] = (char)('0' + ss / 10);
+            tbuf[7] = (char)('0' + ss % 10);
+            tbuf[8] = '\0';
             my_strlcat(buf, " ", sizeof(buf));
             my_strlcat(buf, b->sec_patch, sizeof(buf));
-            my_strlcat(buf, " 11:20:30 UTC", sizeof(buf));
+            my_strlcat(buf, " ", sizeof(buf));
+            my_strlcat(buf, tbuf, sizeof(buf));
+            my_strlcat(buf, " UTC", sizeof(buf));
         }
-        compat_copy_to_user(name->version, buf, sizeof(buf));
+        kpm_copy_to_user_bytes(name->version, buf, sizeof(buf));
     } else {
         for (i = 0; i < 65; i++) buf[i] = 0;
         my_strlcat(buf, "#1 SMP PREEMPT", sizeof(buf));
-        compat_copy_to_user(name->version, buf, sizeof(buf));
+        kpm_copy_to_user_bytes(name->version, buf, sizeof(buf));
     }
     release_active_buf(b);
 }
@@ -1812,7 +1851,6 @@ __attribute__((used)) static void before_faccessat(hook_fargs3_t *args, void *ud
     int flags;
     if (!READ_ONCE_INT(g_enabled) || !is_uid_app()) return;
     flags = (int)syscall_argn(args, 2);
-    /* #20: AT_EMPTY_PATH = 0x1000; skip (fd-based) */
     if (flags & 0x1000) return;
     if (is_hidden_rom_user_path((const char __user *)syscall_argn(args, 1))) {
         args->skip_origin = 1;
@@ -1846,6 +1884,52 @@ __attribute__((used)) static void before_fstatat(hook_fargs4_t *args, void *udat
         args->ret = -2;
     }
 }
+
+/* #8: spoof st_size (offset 48) untuk fd spoof termasuk AT_EMPTY_PATH */
+__attribute__((used)) static void after_fstatat(hook_fargs4_t *args, void *udata __attribute__((unused)))
+{
+    int dirfd, flags, kind = 0;
+    const char __user *filename;
+    char kfilename[1024];
+    void __user *statbuf;
+    struct spoof_buffers *b;
+    const char *src;
+    size_t slen;
+
+    if (!READ_ONCE_INT(g_enabled)) return;
+    if ((long)args->ret != 0) return;
+
+    dirfd   = (int)syscall_argn(args, 0);
+    filename = (const char __user *)syscall_argn(args, 1);
+    statbuf = (void __user *)syscall_argn(args, 2);
+    flags   = (int)syscall_argn(args, 3);
+    if (!statbuf) return;
+
+    if ((flags & 0x1000) && (!filename || !*filename)) {
+        if (dirfd < 0 || !track_get(TRACK_OWNER_ID(), dirfd, &kind, NULL)) return;
+    } else {
+        if (!read_user_path_raw(filename, kfilename, sizeof(kfilename))) return;
+        normalize_path(kfilename, sizeof(kfilename));
+        if (is_build_prop_path(kfilename)) kind = 1;
+        else if (my_streq(kfilename, "/proc/version")) kind = 2;
+        else if (my_streq(kfilename, "/sys/devices/soc0/serial_number")) kind = 3;
+        else if (my_streq(kfilename, "/sys/devices/soc0/machine")) kind = 4;
+        else if (my_streq(kfilename, "/sys/devices/soc0/soc_id")) kind = 5;
+        else if (my_streq(kfilename, "/proc/cpuinfo")) kind = 6;
+    }
+    if (!(kind >= 1 && kind <= 6)) return;
+
+    b = acquire_active_buf();
+    if (!b || !get_fake_src(b, kind, &src, &slen)) {
+        release_active_buf(b);
+        return;
+    }
+    {
+        long fake_size = (long)slen;
+        kpm_copy_to_user_bytes((char __user *)statbuf + 48, &fake_size, sizeof(fake_size));
+    }
+    release_active_buf(b);
+}
 #endif
 
 #ifdef __NR_readlinkat
@@ -1873,20 +1957,19 @@ __attribute__((used)) static long spoof_ctl0(const char *ctl_args, char *__user 
         char msg[128];
         msg[0] = '\0';
         my_strlcat(msg, "v=", sizeof(msg));
-        my_strlcat(msg, KPM_VERSION, sizeof(msg));
+        my_strlcat(msg, SPOOF_VERSION, sizeof(msg));
         my_strlcat(msg, " owner=", sizeof(msg));
         my_strlcat(msg, TRACK_OWNER_MODE, sizeof(msg));
         reply_user(out_msg, outlen, msg);
         return 0;
     }
 
-    /* #1/#23: probe-copy dengan auto-detect semantik */
     if (my_streq(ctl_args, "probe-copy")) {
         char msg[256];
         char src[8] = {'A','B','C','D',0,0,0,0};
         char rb[8] = {0};
         long r;
-        int copied = 0;
+        int written = 0;
 
         msg[0] = '\0';
         if (!out_msg || outlen < 8) {
@@ -1897,28 +1980,15 @@ __attribute__((used)) static long spoof_ctl0(const char *ctl_args, char *__user 
         r = compat_copy_to_user(out_msg, src, 4);
         if (compat_strncpy_from_user(rb, out_msg, 4) == 4 &&
             rb[0] == 'A' && rb[3] == 'D') {
-            copied = 1;
+            written = 1;
         }
 
         my_strlcat(msg, "probe: r=", sizeof(msg));
-        if (r < 0) {
-            long v = -r;
+        {
+            long v = (r < 0) ? -r : r;
             char num[24];
             int n = 0, j;
-            if (v == 0) num[n++] = '0';
-            while (v > 0 && n < (int)sizeof(num)) {
-                num[n++] = (char)('0' + (v % 10));
-                v /= 10;
-            }
-            j = (int)my_strlen(msg);
-            my_strlcat(msg, "-", sizeof(msg));
-            j = (int)my_strlen(msg);
-            while (n > 0 && j < (int)sizeof(msg) - 1) msg[j++] = num[--n];
-            msg[j] = '\0';
-        } else {
-            long v = r;
-            char num[24];
-            int n = 0, j;
+            if (r < 0) my_strlcat(msg, "-", sizeof(msg));
             if (v == 0) num[n++] = '0';
             while (v > 0 && n < (int)sizeof(num)) {
                 num[n++] = (char)('0' + (v % 10));
@@ -1930,8 +2000,8 @@ __attribute__((used)) static long spoof_ctl0(const char *ctl_args, char *__user 
         }
 
         if (r >= 0) {
-            my_strlcat(msg, copied ? " WRITTEN" : " NOT_WRITTEN", sizeof(msg));
-            if (copied) {
+            my_strlcat(msg, written ? " WRITTEN" : " NOT_WRITTEN", sizeof(msg));
+            if (written) {
                 if (r == 0) {
                     my_strlcat(msg, " => kernel-std (mode=1)", sizeof(msg));
                     a32_store_rel(&g_copy_mode_runtime, 1);
@@ -2061,7 +2131,6 @@ __attribute__((used)) static long spoof_ctl0(const char *ctl_args, char *__user 
 static unsigned int g_hook_mask = 0;
 static int g_hook_fail = 0;
 
-/* forward decl untuk #21 */
 static long spoof_exit(void *reserved);
 
 #ifdef KPM_HOOK_RETURNS_VOID
@@ -2079,7 +2148,6 @@ __attribute__((used)) static long spoof_init(const char *args, const char *event
     g_hook_mask = 0;
     g_hook_fail = 0;
 
-    /* #29: seed dengan args (kalau ada) + lebih banyak mixing */
     generate_uptime_offset(args ? args : "boot");
 
     if (profile_lock_acquire() != 0) return -1;
@@ -2099,7 +2167,7 @@ __attribute__((used)) static long spoof_init(const char *args, const char *event
     HK_BIT(HB_PREAD, hook_syscalln(KPM_NR_PREAD, 4, before_pread, after_pread, NULL));
 #endif
 #ifdef __NR_lseek
-    HK_BIT(HB_LSEEK, hook_syscalln(__NR_lseek, 3, NULL, after_lseek, NULL));
+    HK_BIT(HB_LSEEK, hook_syscalln(__NR_lseek, 3, before_lseek, NULL, NULL));
 #endif
 #ifdef __NR_dup
     HK_BIT(HB_DUP, hook_syscalln(__NR_dup, 1, NULL, after_dup, NULL));
@@ -2126,14 +2194,13 @@ __attribute__((used)) static long spoof_init(const char *args, const char *event
     HK_BIT(HB_FACCESSAT2, hook_syscalln(__NR_faccessat2, 4, before_faccessat2, NULL, NULL));
 #endif
 #ifdef KPM_NR_FSTATAT
-    HK_BIT(HB_FSTATAT, hook_syscalln(KPM_NR_FSTATAT, 4, before_fstatat, NULL, NULL));
+    HK_BIT(HB_FSTATAT, hook_syscalln(KPM_NR_FSTATAT, 4, before_fstatat, after_fstatat, NULL));
 #endif
 #ifdef __NR_readlinkat
     HK_BIT(HB_READLINKAT, hook_syscalln(__NR_readlinkat, 4, before_readlinkat, NULL, NULL));
 #endif
 
     if (g_hook_fail > 0) {
-        /* #21: cleanup hook yang sudah terpasang */
         spoof_exit(NULL);
         return -1;
     }
@@ -2151,7 +2218,7 @@ __attribute__((used)) static long spoof_exit(void *reserved __attribute__((unuse
     if (g_hook_mask & HB_PREAD)     unhook_syscalln(KPM_NR_PREAD, before_pread, after_pread);
 #endif
 #ifdef __NR_lseek
-    if (g_hook_mask & HB_LSEEK)     unhook_syscalln(__NR_lseek, NULL, after_lseek);
+    if (g_hook_mask & HB_LSEEK)     unhook_syscalln(__NR_lseek, before_lseek, NULL);
 #endif
 #ifdef __NR_dup
     if (g_hook_mask & HB_DUP)       unhook_syscalln(__NR_dup, NULL, after_dup);
@@ -2183,7 +2250,7 @@ __attribute__((used)) static long spoof_exit(void *reserved __attribute__((unuse
 #endif
 #ifdef KPM_NR_FSTATAT
     if (g_hook_mask & HB_FSTATAT)
-        unhook_syscalln(KPM_NR_FSTATAT, before_fstatat, NULL);
+        unhook_syscalln(KPM_NR_FSTATAT, before_fstatat, after_fstatat);
 #endif
 #ifdef __NR_readlinkat
     if (g_hook_mask & HB_READLINKAT)
