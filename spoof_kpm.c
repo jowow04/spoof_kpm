@@ -1,3 +1,5 @@
+#include <asm/current.h>
+#include <linux/sched.h>
 #include <compiler.h>
 #include <kpmodule.h>
 #include <hook.h>
