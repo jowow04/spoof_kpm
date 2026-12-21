@@ -199,15 +199,17 @@ static int my_parse_uint(const char *s, unsigned int *out)
     unsigned int val = 0;
     if (!s || !*s) return -1;
     while (*s) {
+        unsigned int digit;
         if (*s < '0' || *s > '9') return -1;
-        val = val * 10U + (unsigned int)(*s - '0');
+        digit = (unsigned int)(*s - '0');
+        if (val > (0xFFFFFFFFU - digit) / 10U) return -1;
+        val = val * 10U + digit;
         s++;
     }
     *out = val;
     return 0;
 }
 
-/* C89-safe: deklarasi int i di luar for */
 static int is_valid_date_str(const char *s)
 {
     int i;
@@ -231,7 +233,9 @@ static int fingerprint_valid(const char *fp)
         else if (*p == '/') slashes++;
         p++;
     }
-    return (colons >= 2 && slashes >= 2);
+    /* Standard: brand/product/device:release/id/incremental:type/tags
+     * Minimal 1 colon + 2 slashes */
+    return (colons >= 1 && slashes >= 2);
 }
 
 static void extract_fp_parts(const char *fp, char *bld_out, size_t bld_cap, char *inc_out, size_t inc_cap)
@@ -281,7 +285,7 @@ static const char *android_ver_to_sdk(const char *ver)
 }
 
 // ==========================================
-// CPU TOPOLOGY (expanded untuk pool A13)
+// CPU TOPOLOGY
 // ==========================================
 struct cpu_topo {
     int big_start;
@@ -339,10 +343,18 @@ static void get_cpu_topology(const char *soc, struct cpu_topo *t)
         t->b_part = my_streq(soc, "SM6375") ? "0xd41" : "0xd0b";
         t->b_rev = "0";
     } else if (my_streq(soc, "SM7325") || my_streq(soc, "SM7450") || my_streq(soc, "SM7475")) {
+        /* Kryo 670/730/740:
+         *   SM7325 (778G)  : A78 + A78 + A55   → b_part 0xd41
+         *   SM7450 (7 Gen1): A710 + A710 + A510 → b_part 0xd47
+         *   SM7475 (7+Gen2): X2 + A710 + A510   → b_part 0xd47
+         */
         t->big_start = 4;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
         t->b_imp = "0x41"; t->b_var = "0x1";
-        t->b_part = my_streq(soc, "SM7475") ? "0xd47" : "0xd41";
+        if (my_streq(soc, "SM7450") || my_streq(soc, "SM7475"))
+            t->b_part = "0xd47";
+        else
+            t->b_part = "0xd41";
         t->b_rev = "0";
     } else if (my_streq(soc, "SM8250")) {
         t->big_start = 4;
@@ -352,10 +364,14 @@ static void get_cpu_topology(const char *soc, struct cpu_topo *t)
         t->big_start = 4;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
         t->b_imp = "0x41"; t->b_var = "0x1"; t->b_part = "0xd41"; t->b_rev = "0";
-    } else if (my_streq(soc, "SM8450") || my_streq(soc, "SM8475") || my_streq(soc, "MT6893")) {
+    } else if (my_streq(soc, "SM8450") || my_streq(soc, "SM8475")) {
         t->big_start = 4;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
         t->b_imp = "0x41"; t->b_var = "0x1"; t->b_part = "0xd47"; t->b_rev = "0";
+    } else if (my_streq(soc, "MT6893")) {
+        t->big_start = 4;
+        t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
+        t->b_imp = "0x41"; t->b_var = "0x0"; t->b_part = "0xd41"; t->b_rev = "0";
     } else if (my_streq(soc, "SM8550")) {
         t->big_start = 4;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
@@ -542,7 +558,7 @@ static int is_uid_app(void)
 {
     unsigned int uid = (unsigned int)current_uid();
     if (uid == 0) return 0;
-    if (uid > 10000000U) return 0;
+    if (uid > 100000000U) return 0;
     if ((uid % 100000U) < 10000U) return 0;
     if (is_uid_allowed(uid)) return 0;
     return 1;
@@ -966,9 +982,6 @@ static int rebuild_spoof_buffers_locked(const struct spoof_profile *p)
     my_strlcat(b->build_prop, p->device, sizeof(b->build_prop));
     my_strlcat(b->build_prop, "\nro.build.product=", sizeof(b->build_prop));
     my_strlcat(b->build_prop, p->device, sizeof(b->build_prop));
-    /* v2.1.4: ro.product.board sync dengan soc_machine */
-    my_strlcat(b->build_prop, "\nro.product.board=", sizeof(b->build_prop));
-    my_strlcat(b->build_prop, p->soc_machine, sizeof(b->build_prop));
     my_strlcat(b->build_prop, "\nro.build.fingerprint=", sizeof(b->build_prop));
     my_strlcat(b->build_prop, p->fingerprint, sizeof(b->build_prop));
     my_strlcat(b->build_prop, "\nro.build.description=", sizeof(b->build_prop));
@@ -1666,15 +1679,56 @@ __attribute__((used)) static void before_lseek(hook_fargs3_t *args, void *udata 
     if (!track_get(TRACK_OWNER_ID(), fd, &kind, &cur_off)) return;
 
     if (kind == 7 || kind == 8) {
-        if (whence == 0 && offset == 0) {
-            track_set_offset(TRACK_OWNER_ID(), fd, 0);
+        if (whence == 0) {                      /* SEEK_SET */
+            if (offset < 0) {
+                args->skip_origin = 1;
+                args->ret = -22;
+                return;
+            }
+            track_set_offset(TRACK_OWNER_ID(), fd, (size_t)offset);
             args->skip_origin = 1;
-            args->ret = 0;
+            args->ret = offset;
             return;
         }
-        if (whence == 1 && offset == 0) {
+        if (whence == 1) {                      /* SEEK_CUR */
+            if (offset > 0 && (long)cur_off > __LONG_MAX__ - offset) {
+                args->skip_origin = 1;
+                args->ret = -22;
+                return;
+            }
+            if (offset < 0 && (long)cur_off < __LONG_MIN__ - offset) {
+                args->skip_origin = 1;
+                args->ret = -22;
+                return;
+            }
+            new_off = (long)cur_off + offset;
+            if (new_off < 0) {
+                args->skip_origin = 1;
+                args->ret = -22;
+                return;
+            }
+            track_set_offset(TRACK_OWNER_ID(), fd, (size_t)new_off);
             args->skip_origin = 1;
-            args->ret = (long)cur_off;
+            args->ret = new_off;
+            return;
+        }
+        if (whence == 2) {                      /* SEEK_END */
+            size_t fake = (kind == 8) ? g_uptime_fake_len : g_mounts_fake_len;
+            if (fake == 0) fake = (kind == 8) ? 16 : 4096;
+            if (offset > 0 && (long)fake > __LONG_MAX__ - offset) {
+                args->skip_origin = 1;
+                args->ret = -22;
+                return;
+            }
+            new_off = (long)fake + offset;
+            if (new_off < 0) {
+                args->skip_origin = 1;
+                args->ret = -22;
+                return;
+            }
+            track_set_offset(TRACK_OWNER_ID(), fd, (size_t)new_off);
+            args->skip_origin = 1;
+            args->ret = new_off;
             return;
         }
         args->skip_origin = 1;
@@ -1693,8 +1747,32 @@ __attribute__((used)) static void before_lseek(hook_fargs3_t *args, void *udata 
     if (whence == 0) {
         new_off = offset;
     } else if (whence == 1) {
+        if (offset > 0 && (long)cur_off > __LONG_MAX__ - offset) {
+            release_active_buf(b);
+            args->skip_origin = 1;
+            args->ret = -22;
+            return;
+        }
+        if (offset < 0 && (long)cur_off < __LONG_MIN__ - offset) {
+            release_active_buf(b);
+            args->skip_origin = 1;
+            args->ret = -22;
+            return;
+        }
         new_off = (long)cur_off + offset;
     } else if (whence == 2) {
+        if (offset > 0 && (long)slen > __LONG_MAX__ - offset) {
+            release_active_buf(b);
+            args->skip_origin = 1;
+            args->ret = -22;
+            return;
+        }
+        if (offset < 0 && (long)slen < __LONG_MIN__ - offset) {
+            release_active_buf(b);
+            args->skip_origin = 1;
+            args->ret = -22;
+            return;
+        }
         new_off = (long)slen + offset;
     } else {
         release_active_buf(b);
@@ -1745,7 +1823,7 @@ __attribute__((used)) static void before_fcntl(hook_fargs3_t *args, void *udata 
     args->local.data0 = 0;
     if (fd < 0) return;
     if (cmd != 0 && cmd != 1030) return;
-    if (track_get(TRACK_OWNER_ID(), fd, &kind, NULL) && kind > 0) {
+    if (track_get(TRACK_OWNER_ID(), fd, &kind, NULL) && kind > 0 && fd < 0x7FFFFFF0) {
         args->local.data0 = (long)(fd + 1);
     }
 }
@@ -1868,7 +1946,9 @@ __attribute__((used)) static void after_clock_gettime(hook_fargs2_t *args, void 
     if (!user_tp || (long)args->ret != 0) return;
     if (kpm_copy_from_user_bytes(ktp, user_tp, sizeof(ktp)) != (long)sizeof(ktp)) return;
     ktp[0] += g_uptime_offset_sec;
-    kpm_copy_to_user_bytes(user_tp, ktp, sizeof(ktp));
+    if (kpm_copy_to_user_bytes(user_tp, ktp, sizeof(ktp)) != (long)sizeof(ktp)) {
+        args->ret = -14;
+    }
 #else
     (void)args;
 #endif
@@ -1896,7 +1976,9 @@ __attribute__((used)) static void after_clock_gettime64(hook_fargs2_t *args, voi
     if (!user_tp || (long)args->ret != 0) return;
     if (kpm_copy_from_user_bytes(ktp, user_tp, sizeof(ktp)) != (long)sizeof(ktp)) return;
     ktp[0] += g_uptime_offset_sec;
-    kpm_copy_to_user_bytes(user_tp, ktp, sizeof(ktp));
+    if (kpm_copy_to_user_bytes(user_tp, ktp, sizeof(ktp)) != (long)sizeof(ktp)) {
+        args->ret = -14;
+    }
 }
 #endif
 
@@ -1928,20 +2010,31 @@ __attribute__((used)) static void after_sysinfo(hook_fargs1_t *args, void *udata
         my_memcpy(&procs, raw + 80, sizeof(procs));
 
         upt += g_uptime_offset_sec;
-        loads[0] = (4UL << 16) + (unsigned long)(g_uptime_offset_sec & 0xFFFF);
-        loads[1] = (3UL << 16);
-        loads[2] = (3UL << 16);
-        procs = (unsigned short)(500 + (g_uptime_offset_sec % 300));
+        {
+            unsigned long s = (unsigned long)g_uptime_offset_sec;
+            s = s * 1103515245UL + 12345UL;
+            loads[0] = (4UL << 16) + (s & 0xFFFFUL);
+            s = s * 1103515245UL + 12345UL;
+            loads[1] = (3UL << 16) + ((s >> 16) & 0xFFFFUL);
+            s = s * 1103515245UL + 12345UL;
+            loads[2] = (3UL << 16) + ((s >> 32) & 0xFFFFUL);
+            s = s * 1103515245UL + 12345UL;
+            procs = (unsigned short)(500 + (s % 300UL));
+        }
 
         my_memcpy(raw + 0, &upt, sizeof(upt));
         my_memcpy(raw + 8, loads, sizeof(loads));
         my_memcpy(raw + 80, &procs, sizeof(procs));
 
-        kpm_copy_to_user_bytes(info, raw, sizeof(raw));
+        if (kpm_copy_to_user_bytes(info, raw, sizeof(raw)) != (long)sizeof(raw)) {
+            args->ret = -14;
+        }
     } else {
         if (kpm_copy_from_user_bytes(&upt, info, sizeof(upt)) != (long)sizeof(upt)) return;
         upt += g_uptime_offset_sec;
-        kpm_copy_to_user_bytes(info, &upt, sizeof(upt));
+        if (kpm_copy_to_user_bytes(info, &upt, sizeof(upt)) != (long)sizeof(upt)) {
+            args->ret = -14;
+        }
     }
 #else
     (void)args;
@@ -1977,7 +2070,9 @@ __attribute__((used)) static void after_uname(hook_fargs1_t *args, void *udata _
             if (len > 64) len = 64;
             for (i = 0; i < 65; i++) buf[i] = 0;
             for (i = 0; i < len; i++) buf[i] = b->krelease[i];
-            kpm_copy_to_user_bytes(name->release, buf, sizeof(buf));
+            if (kpm_copy_to_user_bytes(name->release, buf, sizeof(buf)) != (long)sizeof(buf)) {
+                args->ret = -14;
+            }
         }
 
         for (i = 0; i < 65; i++) buf[i] = 0;
@@ -2003,16 +2098,19 @@ __attribute__((used)) static void after_uname(hook_fargs1_t *args, void *udata _
             my_strlcat(buf, tbuf, sizeof(buf));
             my_strlcat(buf, " UTC", sizeof(buf));
         }
-        kpm_copy_to_user_bytes(name->version, buf, sizeof(buf));
+        if (kpm_copy_to_user_bytes(name->version, buf, sizeof(buf)) != (long)sizeof(buf)) {
+            args->ret = -14;
+        }
     } else {
         for (i = 0; i < 65; i++) buf[i] = 0;
         my_strlcat(buf, "#1 SMP PREEMPT", sizeof(buf));
-        kpm_copy_to_user_bytes(name->version, buf, sizeof(buf));
+        if (kpm_copy_to_user_bytes(name->version, buf, sizeof(buf)) != (long)sizeof(buf)) {
+            args->ret = -14;
+        }
     }
     release_active_buf(b);
 }
 
-/* faccessat arg 2 = mode (bukan flags), jangan cek AT_EMPTY_PATH di sini */
 __attribute__((used)) static void before_faccessat(hook_fargs3_t *args, void *udata __attribute__((unused)))
 {
     if (!READ_ONCE_INT(g_enabled) || !is_uid_app()) return;
@@ -2049,7 +2147,6 @@ __attribute__((used)) static void before_fstatat(hook_fargs4_t *args, void *udat
     }
 }
 
-/* spoof st_size offset 48 untuk semua kind 1-8, tanpa deref user ptr */
 __attribute__((used)) static void after_fstatat(hook_fargs4_t *args, void *udata __attribute__((unused)))
 {
     int dirfd, flags, kind = 0;
@@ -2093,10 +2190,11 @@ __attribute__((used)) static void after_fstatat(hook_fargs4_t *args, void *udata
         fake_size = g_mounts_fake_len;
         if (fake_size == 0 && dirfd >= 0)
             track_get_size(TRACK_OWNER_ID(), dirfd, &fake_size);
-        have_size = (fake_size > 0);
+        if (fake_size == 0) fake_size = 4096;
+        have_size = 1;
     } else if (kind == 8) {
         fake_size = g_uptime_fake_len;
-        if (fake_size == 0) fake_size = 20;
+        if (fake_size == 0) fake_size = 16;
         have_size = 1;
     } else {
         b = acquire_active_buf();
@@ -2111,7 +2209,9 @@ __attribute__((used)) static void after_fstatat(hook_fargs4_t *args, void *udata
 
     if (have_size) {
         long fsz = (long)fake_size;
-        kpm_copy_to_user_bytes((char __user *)statbuf + 48, &fsz, sizeof(fsz));
+        if (kpm_copy_to_user_bytes((char __user *)statbuf + 48, &fsz, sizeof(fsz)) != (long)sizeof(fsz)) {
+            args->ret = -14;
+        }
     }
 }
 #endif
