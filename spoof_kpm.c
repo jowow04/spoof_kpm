@@ -19,11 +19,10 @@ KPM_DESCRIPTION("System and hardware spoofer");
 #define KPM_COPY_RETURNS_UNCOPIED 0
 
 /*
- * Tracking key untuk g_track. Override salah satu:
+ * Tracking key untuk g_track. Override lewat Makefile jika SDK menyediakan tgid/pid:
  *   -DTRACK_OWNER_ID_OVERRIDE='((int)current_tgid())'
  *   -DTRACK_OWNER_ID_OVERRIDE='((int)current_pid())'
  *   -DTRACK_OWNER_ID_OVERRIDE='((int)((((unsigned)current_uid())&0xFFFF)<<16|(((unsigned)current_pid())&0xFFFF)))'
- * Jika tidak didefinisikan, fallback ke UID saja (perilaku lama, ada risiko collision multi-proses).
  */
 #ifdef TRACK_OWNER_ID_OVERRIDE
 #define TRACK_OWNER_ID() TRACK_OWNER_ID_OVERRIDE
@@ -371,11 +370,7 @@ static void normalize_path(char *p)
     p[w] = '\0';
 }
 
-/*
- * #5: heuristik untuk path relatif yang memuat komponen sensitif (adb, ksu, magisk, su, dll).
- * Tidak bisa resolve dirfd/symlink di hook ini, tapi setidaknya blokir path relatif
- * eksplisit seperti "../data/adb" atau "adb/x".
- */
+/* #5: heuristik untuk path relatif yang memuat komponen sensitif */
 static int path_contains_suspicious_component(const char *p)
 {
     static const char *comps[] = {
@@ -642,7 +637,7 @@ static void track_set_offset(int owner, int fd, size_t new_off)
     }
 }
 
-/* #2: dup / dup3 harus mewarisi offset karena dup() berbagi file description */
+/* #2: dup / dup3 mewarisi offset karena dup() berbagi file description */
 static void track_dup(int owner, int oldfd, int newfd)
 {
     int kind = 0;
@@ -1039,9 +1034,6 @@ static void mask_mounts(char __user *buf, long ret)
 
 /*
  * #4: helper terpadu untuk spoof uptime (dipakai after_read dan after_pread).
- * - Batas digit 18 untuk cegah overflow.
- * - Jika spoofed content (j) > user_count, skip (cegah truncation).
- * - Offset di-update hanya jika update_offset != 0 (after_read).
  */
 static long spoof_uptime_buf(char __user *buf, long ret, size_t user_count,
                              int fd, int update_offset)
@@ -1092,7 +1084,7 @@ static long spoof_uptime_buf(char __user *buf, long ret, size_t user_count,
 
     w = (size_t)j;
     if (w == 0) return 0;
-    if (user_count > 0 && w > user_count) return 0; /* jangan truncate */
+    if (user_count > 0 && w > user_count) return 0;
 
     if (safe_copy_to_user_bytes(buf, newbuf, w) > 0) {
         if (update_offset && fd >= 0) {
@@ -1270,7 +1262,7 @@ __attribute__((used)) static void after_read(hook_fargs3_t *args, void *udata __
         return;
     }
 
-    /* #4: uptime via helper (batas digit, cegah truncation, offset = written) */
+    /* #4: uptime via helper */
     if (kind == 8 && off == 0 && g_uptime_offset_sec > 0) {
         size_t count = (size_t)syscall_argn(args, 2);
         long w = spoof_uptime_buf(buf, ret, count, fd, 1);
@@ -1412,7 +1404,7 @@ __attribute__((used)) static void after_getdents64(hook_fargs3_t *args, void *ud
     if (!dirp) return;
 
     if (track_get(TRACK_OWNER_ID(), fd, &kind, NULL) && kind >= 11) {
-        /* #6: kind 15 = system roots → filter_type 5, lainnya kind-10 */
+        /* #6: kind 15 = system roots → filter_type 5 */
         filter_type = (kind == 15) ? 5 : (kind - 10);
     } else {
         filter_type = 0;
@@ -1451,7 +1443,7 @@ __attribute__((used)) static void after_getdents64(hook_fargs3_t *args, void *ud
                     if (my_copy_from_user_bin(tmp, dirp + in_off + done, (size_t)chunk) != chunk) {
                         copy_ok = 0; break;
                     }
-                    if (compat_copy_to_user(dirp + out_off + done, tmp, (size_t)chunk) != 0) {
+                    if (safe_copy_to_user_bytes(dirp + out_off + done, tmp, (size_t)chunk) != chunk) {
                         copy_ok = 0; break;
                     }
                     done += chunk;
@@ -1542,7 +1534,6 @@ __attribute__((used)) static void after_sysinfo(hook_fargs1_t *args, void *udata
     void __user *info = (void __user *)args->local.data0;
     long upt;
     if (!info || (long)args->ret != 0) return;
-    /* struct sysinfo: field uptime adalah 'long' di offset 0 */
     if (my_copy_from_user_bin(&upt, info, sizeof(upt)) != (long)sizeof(upt)) return;
     upt += g_uptime_offset_sec;
     safe_copy_to_user_bytes(info, &upt, sizeof(upt));
@@ -1738,11 +1729,14 @@ __attribute__((used)) static long spoof_ctl0(const char *ctl_args, char *__user 
     return -1;
 }
 
-/* #7: cek return hook_syscalln; jika ada yang gagal, modul return -1 */
+/* #7: cek return hook_syscalln (aman untuk int/void return di SDK) */
 static int g_hook_fail = 0;
 #define HK(expr) do { \
-    long _hk_rc = (long)(expr); \
-    if (_hk_rc < 0) g_hook_fail++; \
+    if (__builtin_types_compatible_p(__typeof__(expr), int)) { \
+        if ((int)(expr) < 0) g_hook_fail++; \
+    } else { \
+        (expr); \
+    } \
 } while (0)
 
 __attribute__((used)) static long spoof_init(const char *args, const char *event __attribute__((unused)), void *reserved __attribute__((unused)))
@@ -1782,4 +1776,76 @@ __attribute__((used)) static long spoof_init(const char *args, const char *event
     HK(hook_syscalln(__NR_uname, 1, NULL, after_uname, NULL));
     HK(hook_syscalln(__NR_faccessat, 3, before_faccessat, NULL, NULL));
 #ifdef __NR_clock_gettime
-    HK(hook_syscalln(__NR_clock_gettime, 2, before_
+    HK(hook_syscalln(__NR_clock_gettime, 2, before_clock_gettime, after_clock_gettime, NULL));
+#endif
+#ifdef __NR_clock_gettime64
+    HK(hook_syscalln(__NR_clock_gettime64, 2, before_clock_gettime64, after_clock_gettime64, NULL));
+#endif
+#ifdef __NR_sysinfo
+    HK(hook_syscalln(__NR_sysinfo, 1, before_sysinfo, after_sysinfo, NULL));
+#endif
+#ifdef __NR_faccessat2
+    HK(hook_syscalln(__NR_faccessat2, 4, before_faccessat2, NULL, NULL));
+#endif
+#ifdef KPM_NR_FSTATAT
+    HK(hook_syscalln(KPM_NR_FSTATAT, 4, before_fstatat, NULL, NULL));
+#endif
+#ifdef __NR_readlinkat
+    HK(hook_syscalln(__NR_readlinkat, 4, before_readlinkat, NULL, NULL));
+#endif
+
+    if (g_hook_fail > 0) {
+        return -1;
+    }
+    return 0;
+}
+
+__attribute__((used)) static long spoof_exit(void *reserved __attribute__((unused)))
+{
+    unhook_syscalln(__NR_openat, before_openat, after_openat);
+#ifdef __NR_openat2
+    unhook_syscalln(__NR_openat2, before_openat2, after_openat2);
+#endif
+    unhook_syscalln(__NR_read, before_read, after_read);
+#ifdef KPM_NR_PREAD
+    unhook_syscalln(KPM_NR_PREAD, before_pread, after_pread);
+#endif
+#ifdef __NR_lseek
+    unhook_syscalln(__NR_lseek, NULL, after_lseek);
+#endif
+#ifdef __NR_dup
+    unhook_syscalln(__NR_dup, NULL, after_dup);
+#endif
+#ifdef __NR_dup3
+    unhook_syscalln(__NR_dup3, NULL, after_dup3);
+#endif
+#ifdef __NR_getdents64
+    unhook_syscalln(__NR_getdents64, NULL, after_getdents64);
+#endif
+    unhook_syscalln(__NR_close, before_close, NULL);
+    unhook_syscalln(__NR_uname, NULL, after_uname);
+    unhook_syscalln(__NR_faccessat, before_faccessat, NULL);
+#ifdef __NR_clock_gettime
+    unhook_syscalln(__NR_clock_gettime, before_clock_gettime, after_clock_gettime);
+#endif
+#ifdef __NR_clock_gettime64
+    unhook_syscalln(__NR_clock_gettime64, before_clock_gettime64, after_clock_gettime64);
+#endif
+#ifdef __NR_sysinfo
+    unhook_syscalln(__NR_sysinfo, before_sysinfo, after_sysinfo);
+#endif
+#ifdef __NR_faccessat2
+    unhook_syscalln(__NR_faccessat2, before_faccessat2, NULL);
+#endif
+#ifdef KPM_NR_FSTATAT
+    unhook_syscalln(KPM_NR_FSTATAT, before_fstatat, NULL);
+#endif
+#ifdef __NR_readlinkat
+    unhook_syscalln(__NR_readlinkat, before_readlinkat, NULL);
+#endif
+    return 0;
+}
+
+KPM_INIT(spoof_init);
+KPM_CTL0(spoof_ctl0);
+KPM_EXIT(spoof_exit);
