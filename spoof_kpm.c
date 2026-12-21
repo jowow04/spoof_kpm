@@ -1,8 +1,3 @@
-#include <linux/sched.h>
-#include <linux/sched/task.h>
-#include <asm/current.h>
-#include <asm/current.h>
-#include <linux/sched.h>
 #include <compiler.h>
 #include <kpmodule.h>
 #include <hook.h>
@@ -10,9 +5,6 @@
 #include <kputils.h>
 #include <linux/uaccess.h>
 #include <uapi/asm-generic/unistd.h>
-#include <linux/sched.h>
-#include <linux/sched/task.h>
-#include <asm/current.h>
 
 KPM_NAME("kpm-spoofer");
 KPM_VERSION("2.0.1");
@@ -27,13 +19,14 @@ KPM_DESCRIPTION("System and hardware spoofer");
 #define KPM_COPY_RETURNS_UNCOPIED 0
 
 /*
- * Tracking key untuk g_track. Override lewat Makefile jika SDK menyediakan tgid/pid:
- *   -DTRACK_OWNER_ID_OVERRIDE='((int)current_tgid())'
- *   -DTRACK_OWNER_ID_OVERRIDE='((int)current_pid())'
- *   -DTRACK_OWNER_ID_OVERRIDE='((int)((((unsigned)current_uid())&0xFFFF)<<16|(((unsigned)current_pid())&0xFFFF)))'
+ * Tracking key untuk g_track.
  *
- * Cek status via CTL0 "status": kolom "|owner=override" berarti override aktif,
- * "|owner=uid" berarti fallback (FD tracking antar-proses dengan UID sama bisa bentrok).
+ * Default: ((int)current_uid()) — aman di SDK KernelPatch karena struct task_struct
+ * hanya opaque/stub (current->tgid / current->pid tidak boleh di-dereference).
+ *
+ * Override lewat Makefile HANYA jika SDK kamu benar-benar menyediakan helper
+ * (mis. current_tgid(), task_tgid_vnr(), atau offset table runtime):
+ *   make TRACK_OWNER_ID='((int)current_tgid())'
  */
 #ifdef TRACK_OWNER_ID_OVERRIDE
 #define TRACK_OWNER_ID() TRACK_OWNER_ID_OVERRIDE
@@ -659,7 +652,7 @@ static void track_set_offset(int owner, int fd, size_t new_off)
     }
 }
 
-/* #2: dup / dup3 mewarisi offset karena dup() berbagi file description */
+/* dup / dup3 mewarisi offset karena dup() berbagi file description */
 static void track_dup(int owner, int oldfd, int newfd)
 {
     int kind = 0;
@@ -847,8 +840,7 @@ __attribute__((used)) static int parse_and_set_profile(const char *arg_str)
      * 10 field (v2.0.1):
      *   0 brand | 1 model | 2 device | 3 android_ver | 4 fingerprint
      *   5 krelease | 6 soc_serial | 7 soc_machine | 8 soc_id | 9 sec_patch
-     * Backward-compat: profile 9-field (tanpa sec_patch) akan membuat
-     * sec_patch kosong → baris security_patch tidak diemit ke build_prop.
+     * Backward-compat: profile 9-field (tanpa sec_patch) membuat sec_patch kosong.
      */
     for (idx = 0; idx < 10; idx++) {
         char *dst; size_t cap; size_t j = 0;
@@ -883,7 +875,7 @@ __attribute__((used)) static int parse_and_set_profile(const char *arg_str)
     return ret;
 }
 
-/* #A: baca path user tanpa normalisasi (dipakai untuk cek relative-path bypass). */
+/* Baca path user tanpa normalisasi (dipakai untuk cek relative-path bypass). */
 static int read_user_path_raw(const char __user *filename, char *kbuf, size_t size)
 {
     long r;
@@ -892,13 +884,6 @@ static int read_user_path_raw(const char __user *filename, char *kbuf, size_t si
     r = compat_strncpy_from_user(kbuf, filename, size);
     if (r <= 0 || (size_t)r >= size) return 0;
     kbuf[r] = '\0';
-    return 1;
-}
-
-static int read_user_path(const char __user *filename, char *kbuf, size_t size)
-{
-    if (!read_user_path_raw(filename, kbuf, size)) return 0;
-    normalize_path(kbuf);
     return 1;
 }
 
@@ -947,7 +932,7 @@ static int is_hidden_for_app(const char *p)
     return is_hidden_rom_str(p) || is_susfs_hidden_str(p);
 }
 
-/* #A: cek relative-path bypass pada RAW path, lalu normalize untuk pengecekan prefix. */
+/* Cek relative-path bypass pada RAW path, lalu normalize untuk pengecekan prefix. */
 __attribute__((used)) static int is_hidden_rom_user_path(const char __user *filename)
 {
     char kfilename[512];
@@ -970,7 +955,7 @@ static int is_rom_dirent(const char *name)
 }
 
 /*
- * #6: ROM dirent hanya di-hide saat filter_type == 5 (system roots).
+ * ROM dirent hanya di-hide saat filter_type == 5 (system roots).
  * filter_type: 0=unknown, 1=/data, 2=/sdcard, 3=bin, 4=/vendor/etc, 5=system roots
  */
 static int should_hide_dirent(const char *name, int filter_type)
@@ -1008,7 +993,6 @@ static int is_build_prop_path(const char *p)
     return is_system_path(p);
 }
 
-/* #F: guard start < klen + bound cek sebelum overwrite. */
 static void mask_all_equal_len(char __user *ubuf, long off, char *kbuf, const char *needle, const char *repl)
 {
     size_t nlen = my_strlen(needle);
@@ -1082,10 +1066,6 @@ static void mask_mounts(char __user *buf, long ret)
     }
 }
 
-/*
- * #B: helper terpadu untuk spoof uptime (dipakai after_read dan after_pread).
- * Mengembalikan jumlah byte yang benar-benar tertulis ke user (0 = tidak spoof).
- */
 static long spoof_uptime_buf(char __user *buf, long ret, size_t user_count,
                              int fd, int update_offset)
 {
@@ -1137,7 +1117,6 @@ static long spoof_uptime_buf(char __user *buf, long ret, size_t user_count,
     if (w == 0) return 0;
     if (user_count > 0 && w > user_count) return 0;
 
-    /* #B: hanya akui sukses jika copy persis sejumlah w byte. */
     c = safe_copy_to_user_bytes(buf, newbuf, w);
     if (c > 0 && (size_t)c == w) {
         if (update_offset && fd >= 0) {
@@ -1202,7 +1181,6 @@ __attribute__((used)) static void before_openat(hook_fargs4_t *args, void *udata
 
     app = is_uid_app();
 
-    /* #A: cek relative-path bypass pada RAW path (sebelum normalize). */
     if (app && kfilename[0] != '/' && path_contains_suspicious_component(kfilename)) {
         args->skip_origin = 1;
         args->ret = -2;
@@ -1317,7 +1295,6 @@ __attribute__((used)) static void after_read(hook_fargs3_t *args, void *udata __
         return;
     }
 
-    /* #B/E: uptime via helper; offset diupdate dengan c (actual copy count). */
     if (kind == 8 && off == 0 && g_uptime_offset_sec > 0) {
         size_t count = (size_t)syscall_argn(args, 2);
         long w = spoof_uptime_buf(buf, ret, count, fd, 1);
@@ -1367,7 +1344,6 @@ __attribute__((used)) static void before_pread(hook_fargs4_t *args, void *udata 
     args->ret = copied;
 }
 
-/* #3: after_pread untuk masking mount + spoof uptime via pread64 */
 __attribute__((used)) static void after_pread(hook_fargs4_t *args, void *udata __attribute__((unused)))
 {
     int fd = (int)syscall_argn(args, 0);
@@ -1391,7 +1367,6 @@ __attribute__((used)) static void after_pread(hook_fargs4_t *args, void *udata _
         return;
     }
     if (kind == 8 && pos == 0 && g_uptime_offset_sec > 0) {
-        /* pread tidak menggeser offset file → update_offset = 0 */
         long w = spoof_uptime_buf(buf, ret, count, fd, 0);
         if (w > 0) args->ret = w;
     }
@@ -1460,7 +1435,6 @@ __attribute__((used)) static void after_getdents64(hook_fargs3_t *args, void *ud
     if (!dirp) return;
 
     if (track_get(TRACK_OWNER_ID(), fd, &kind, NULL) && kind >= 11) {
-        /* #6: kind 15 = system roots → filter_type 5 */
         filter_type = (kind == 15) ? 5 : (kind - 10);
     } else {
         filter_type = 0;
@@ -1575,7 +1549,6 @@ __attribute__((used)) static void after_clock_gettime64(hook_fargs2_t *args, voi
 }
 #endif
 
-/* #8: sysinfo() uptime spoof (native 64-bit) */
 #ifdef __NR_sysinfo
 __attribute__((used)) static void before_sysinfo(hook_fargs1_t *args, void *udata __attribute__((unused)))
 {
@@ -1787,7 +1760,6 @@ __attribute__((used)) static long spoof_ctl0(const char *ctl_args, char *__user 
     return -1;
 }
 
-/* #C/D: bitmask hook tracking untuk cleanup selektif. */
 #define HB_OPENAT       (1u << 0)
 #define HB_OPENAT2      (1u << 1)
 #define HB_READ         (1u << 2)
@@ -1886,7 +1858,6 @@ __attribute__((used)) static long spoof_init(const char *args, const char *event
 
 __attribute__((used)) static long spoof_exit(void *reserved __attribute__((unused)))
 {
-    /* #D: hanya unhook yang bit-nya aktif. */
     if (g_hook_mask & HB_OPENAT)    unhook_syscalln(__NR_openat, before_openat, after_openat);
 #ifdef __NR_openat2
     if (g_hook_mask & HB_OPENAT2)   unhook_syscalln(__NR_openat2, before_openat2, after_openat2);
