@@ -22,7 +22,7 @@ KPM_DESCRIPTION("System and hardware spoofer");
  * lalu set g_copy_mode_runtime. Setelah itu semua helper pakai mode yang benar.
  */
 #ifndef KPM_COPY_MODE
-#define KPM_COPY_MODE 1
+#define KPM_COPY_MODE 2
 #endif
 
 /*
