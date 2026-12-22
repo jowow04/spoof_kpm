@@ -6,21 +6,14 @@
 #include <linux/uaccess.h>
 #include <uapi/asm-generic/unistd.h>
 
-#define SPOOF_VERSION "2.1.4"
+#define SPOOF_VERSION "2.1.6"
 
 KPM_NAME("kpm-spoofer");
-KPM_VERSION("2.1.4");
+KPM_VERSION("2.1.6");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("user");
 KPM_DESCRIPTION("System and hardware spoofer");
 
-/*
- * Copy mode:
- *   1 = kernel-std: compat_copy_to_user returns 0 on success, >0 = bytes NOT copied
- *   2 = copied:     compat_copy_to_user returns bytes copied (count = success, 0 = fail)
- *
- * Default 2 karena probe-copy di device menghasilkan r=4 untuk 4 byte.
- */
 #ifndef KPM_COPY_MODE
 #define KPM_COPY_MODE 2
 #endif
@@ -233,8 +226,6 @@ static int fingerprint_valid(const char *fp)
         else if (*p == '/') slashes++;
         p++;
     }
-    /* Standard: brand/product/device:release/id/incremental:type/tags
-     * Minimal 1 colon + 2 slashes */
     return (colons >= 1 && slashes >= 2);
 }
 
@@ -285,7 +276,7 @@ static const char *android_ver_to_sdk(const char *ver)
 }
 
 // ==========================================
-// CPU TOPOLOGY
+// CPU TOPOLOGY (v2.1.6: SDM845/SM8150 split, SM7450/MT6893 fixed)
 // ==========================================
 struct cpu_topo {
     int big_start;
@@ -309,45 +300,57 @@ static void get_cpu_topology(const char *soc, struct cpu_topo *t)
     if (!soc) return;
 
     if (my_streq(soc, "SDM439") || my_streq(soc, "SDM450")) {
+        /* 8x Cortex-A53 */
         t->big_start = 8;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd03"; t->l_rev = "4";
         t->b_imp = "0x41"; t->b_var = "0x0"; t->b_part = "0xd03"; t->b_rev = "4";
     } else if (my_streq(soc, "SM4250") || my_streq(soc, "SM6225")) {
+        /* Kryo 240/265: 4x A73 + 4x A53 */
         t->big_start = 4;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd03"; t->l_rev = "4";
         t->b_imp = "0x41"; t->b_var = "0x0"; t->b_part = "0xd09"; t->b_rev = "4";
     } else if (my_streq(soc, "SDM710") || my_streq(soc, "SDM712")) {
+        /* Kryo 360: 2x A75 + 6x A55 */
         t->big_start = 6;
         t->l_imp = "0x51"; t->l_var = "0x7"; t->l_part = "0x803"; t->l_rev = "12";
         t->b_imp = "0x51"; t->b_var = "0x6"; t->b_part = "0x802"; t->b_rev = "13";
-    } else if (my_streq(soc, "SDM845") || my_streq(soc, "SM8150")) {
+    } else if (my_streq(soc, "SDM845")) {
+        /* Kryo 385: 4x A75 + 4x A55  (A75 = 0xd0a) */
+        t->big_start = 4;
+        t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
+        t->b_imp = "0x41"; t->b_var = "0x0"; t->b_part = "0xd0a"; t->b_rev = "0";
+    } else if (my_streq(soc, "SM8150")) {
+        /* Kryo 485: 1x A76 + 3x A76 + 4x A55  (A76 = 0xd0b) */
         t->big_start = 4;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
         t->b_imp = "0x41"; t->b_var = "0x0"; t->b_part = "0xd0b"; t->b_rev = "0";
     } else if (my_streq(soc, "SM6150") || my_streq(soc, "SM7150") || my_streq(soc, "SM7125")) {
+        /* Kryo 460/470/465: 2x A76 + 6x A55 */
         t->big_start = 6;
         t->l_imp = "0x51"; t->l_var = "0xd"; t->l_part = "0x805"; t->l_rev = "14";
         t->b_imp = "0x51"; t->b_var = "0xd"; t->b_part = "0x804"; t->b_rev = "14";
     } else if (my_streq(soc, "SM7250")) {
+        /* Kryo 475: 1x A76 + 1x A76 + 6x A55 */
         t->big_start = 6;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
         t->b_imp = "0x41"; t->b_var = "0x1"; t->b_part = "0xd0b"; t->b_rev = "0";
     } else if (my_streq(soc, "SM7225")) {
+        /* Kryo 570: 2x A77 + 6x A55 */
         t->big_start = 6;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
         t->b_imp = "0x41"; t->b_var = "0x1"; t->b_part = "0xd0d"; t->b_rev = "0";
     } else if (my_streq(soc, "SM6375") || my_streq(soc, "MT6833") || my_streq(soc, "MT6785")) {
+        /* SM6375: 2x A78 + 6x A55 (0xd41)
+         * MT6833/MT6785: 2x A76 + 6x A55 (0xd0b) */
         t->big_start = 6;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
         t->b_imp = "0x41"; t->b_var = "0x1";
         t->b_part = my_streq(soc, "SM6375") ? "0xd41" : "0xd0b";
         t->b_rev = "0";
     } else if (my_streq(soc, "SM7325") || my_streq(soc, "SM7450") || my_streq(soc, "SM7475")) {
-        /* Kryo 670/730/740:
-         *   SM7325 (778G)  : A78 + A78 + A55   → b_part 0xd41
-         *   SM7450 (7 Gen1): A710 + A710 + A510 → b_part 0xd47
-         *   SM7475 (7+Gen2): X2 + A710 + A510   → b_part 0xd47
-         */
+        /* SM7325 (778G)  : 4x A78 + 4x A55 (0xd41)
+         * SM7450 (7 Gen1): 4x A710 + 4x A510 (0xd47)
+         * SM7475 (7+Gen2): X2 + 3x A710 + 4x A510 (0xd47) */
         t->big_start = 4;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
         t->b_imp = "0x41"; t->b_var = "0x1";
@@ -357,22 +360,27 @@ static void get_cpu_topology(const char *soc, struct cpu_topo *t)
             t->b_part = "0xd41";
         t->b_rev = "0";
     } else if (my_streq(soc, "SM8250")) {
+        /* Kryo 585: 1x A77 + 3x A77 + 4x A55 */
         t->big_start = 4;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
         t->b_imp = "0x41"; t->b_var = "0x0"; t->b_part = "0xd0b"; t->b_rev = "0";
     } else if (my_streq(soc, "SM8350") || my_streq(soc, "EXYNOS2100")) {
+        /* Kryo 680: 1x X1 + 3x A78 + 4x A55 (X1 = 0xd44; A78 = 0xd41) */
         t->big_start = 4;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
         t->b_imp = "0x41"; t->b_var = "0x1"; t->b_part = "0xd41"; t->b_rev = "0";
     } else if (my_streq(soc, "SM8450") || my_streq(soc, "SM8475")) {
+        /* Kryo 780: 1x X2 + 3x A710 + 4x A510 (A710 = 0xd47) */
         t->big_start = 4;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
         t->b_imp = "0x41"; t->b_var = "0x1"; t->b_part = "0xd47"; t->b_rev = "0";
     } else if (my_streq(soc, "MT6893")) {
+        /* Dimensity 1200: 1x A78 + 3x A78 + 4x A55 (A78 = 0xd41) */
         t->big_start = 4;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
         t->b_imp = "0x41"; t->b_var = "0x0"; t->b_part = "0xd41"; t->b_rev = "0";
     } else if (my_streq(soc, "SM8550")) {
+        /* Kryo 780 (8 Gen 2): 1x X3 + 2x A715 + 2x A710 + 3x A510 (A715 = 0xd4d) */
         t->big_start = 4;
         t->l_imp = "0x41"; t->l_var = "0x0"; t->l_part = "0xd05"; t->l_rev = "1";
         t->b_imp = "0x41"; t->b_var = "0x1"; t->b_part = "0xd4d"; t->b_rev = "0";
@@ -982,6 +990,9 @@ static int rebuild_spoof_buffers_locked(const struct spoof_profile *p)
     my_strlcat(b->build_prop, p->device, sizeof(b->build_prop));
     my_strlcat(b->build_prop, "\nro.build.product=", sizeof(b->build_prop));
     my_strlcat(b->build_prop, p->device, sizeof(b->build_prop));
+    /* v2.1.5+: ro.product.board file-level — JANGAN resetprop (bootloop risk) */
+    my_strlcat(b->build_prop, "\nro.product.board=", sizeof(b->build_prop));
+    my_strlcat(b->build_prop, p->soc_machine, sizeof(b->build_prop));
     my_strlcat(b->build_prop, "\nro.build.fingerprint=", sizeof(b->build_prop));
     my_strlcat(b->build_prop, p->fingerprint, sizeof(b->build_prop));
     my_strlcat(b->build_prop, "\nro.build.description=", sizeof(b->build_prop));
@@ -1679,7 +1690,7 @@ __attribute__((used)) static void before_lseek(hook_fargs3_t *args, void *udata 
     if (!track_get(TRACK_OWNER_ID(), fd, &kind, &cur_off)) return;
 
     if (kind == 7 || kind == 8) {
-        if (whence == 0) {                      /* SEEK_SET */
+        if (whence == 0) {  /* SEEK_SET */
             if (offset < 0) {
                 args->skip_origin = 1;
                 args->ret = -22;
@@ -1690,7 +1701,7 @@ __attribute__((used)) static void before_lseek(hook_fargs3_t *args, void *udata 
             args->ret = offset;
             return;
         }
-        if (whence == 1) {                      /* SEEK_CUR */
+        if (whence == 1) {  /* SEEK_CUR */
             if (offset > 0 && (long)cur_off > __LONG_MAX__ - offset) {
                 args->skip_origin = 1;
                 args->ret = -22;
@@ -1712,7 +1723,7 @@ __attribute__((used)) static void before_lseek(hook_fargs3_t *args, void *udata 
             args->ret = new_off;
             return;
         }
-        if (whence == 2) {                      /* SEEK_END */
+        if (whence == 2) {  /* SEEK_END */
             size_t fake = (kind == 8) ? g_uptime_fake_len : g_mounts_fake_len;
             if (fake == 0) fake = (kind == 8) ? 16 : 4096;
             if (offset > 0 && (long)fake > __LONG_MAX__ - offset) {
