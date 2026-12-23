@@ -575,12 +575,8 @@ static int is_uid_app(void)
 // WEAK SYMBOLS + YIELD/COMPAT HELPERS
 // ==========================================
 extern unsigned long long ktime_get_seconds(void) __attribute__((weak));
-extern void cond_resched(void) __attribute__((weak));
-extern int in_compat_syscall(void) __attribute__((weak));
 
 static unsigned long long (*g_ktime_fn)(void) = NULL;
-static void (*g_cond_resched_fn)(void) = NULL;
-static int (*g_in_compat_fn)(void) = NULL;
 
 static inline void cpu_relax_yield(void)
 {
@@ -589,9 +585,6 @@ static inline void cpu_relax_yield(void)
 
 static inline int is_compat_task_guard(void)
 {
-    if (g_in_compat_fn != NULL) {
-        return g_in_compat_fn() ? 1 : 0;
-    }
     return 0;
 }
 
@@ -710,9 +703,6 @@ static int profile_lock_acquire(void)
                 cpu_relax_yield();
             }
             if (backoff < 256) backoff <<= 1;
-            if (g_cond_resched_fn != NULL) {
-                g_cond_resched_fn();
-            }
         }
 
         if (a32_cas_acq(&g_profile_lock, 0, 1)) return 0;
@@ -777,9 +767,6 @@ static int cwd_lock_acquire(void)
         if (a32_cas_acq(&g_cwd_lock, 0, 1)) return 0;
         cpu_relax_yield();
         spins++;
-        if ((spins & 63) == 0 && g_cond_resched_fn != NULL) {
-            g_cond_resched_fn();
-        }
     }
     return -1;
 }
@@ -1274,7 +1261,10 @@ static int rebuild_spoof_buffers_locked(const struct spoof_profile *p)
     my_strlcat(b->build_prop, "\nro.product.brand=", sizeof(b->build_prop));
     my_strlcat(b->build_prop, p->brand, sizeof(b->build_prop));
     my_strlcat(b->build_prop, "\nro.product.manufacturer=", sizeof(b->build_prop));
-    my_strlcat(b->build_prop, p->brand, sizeof(b->build_prop));
+    if (my_streq(p->brand, "POCO") || my_streq(p->brand, "Redmi"))
+        my_strlcat(b->build_prop, "Xiaomi", sizeof(b->build_prop));
+    else
+        my_strlcat(b->build_prop, p->brand, sizeof(b->build_prop));
     my_strlcat(b->build_prop, "\nro.product.model=", sizeof(b->build_prop));
     my_strlcat(b->build_prop, p->model, sizeof(b->build_prop));
     my_strlcat(b->build_prop, "\nro.product.name=", sizeof(b->build_prop));
@@ -1732,7 +1722,6 @@ static void classify_open(const char *kfilename, int app, int flags, int *kind_o
     else if (app && my_streq(kfilename, "/proc/uptime"))             *kind_out = 8;
     else if (is_build_prop_path(kfilename))                          *kind_out = 1;
     else if (kfilename[0] != '/') {
-        /* Fallback jika CWD/dirfd gagal di-resolve saat relative open/stat */
         if (my_streq(kfilename, "build.prop"))                                           *kind_out = 1;
         else if (my_streq(kfilename, "proc/version"))                                    *kind_out = 2;
         else if (my_streq(kfilename, "serial_number") || my_strend(kfilename, "/serial_number")) *kind_out = 3;
@@ -2988,8 +2977,6 @@ __attribute__((used)) static long spoof_ctl0(const char *ctl_args, char *__user 
         my_strlcat(msg, (g_hook_mask & HB_STATX) ? "1" : "0", sizeof(msg));
         my_strlcat(msg, " fstat=", sizeof(msg));
         my_strlcat(msg, (g_hook_mask & HB_FSTAT) ? "1" : "0", sizeof(msg));
-        my_strlcat(msg, " compat_guard=", sizeof(msg));
-        my_strlcat(msg, g_in_compat_fn ? "yes" : "no", sizeof(msg));
         my_strlcat(msg, " opt_fail=", sizeof(msg));
         {
             char num[8];
@@ -3178,13 +3165,6 @@ __attribute__((used)) static long spoof_init(const char *args, const char *event
     g_hook_fail = 0;
     g_hook_opt_fail = 0;
 
-    if (cond_resched != NULL) {
-        g_cond_resched_fn = cond_resched;
-    }
-    if (in_compat_syscall != NULL) {
-        g_in_compat_fn = in_compat_syscall;
-    }
-
     generate_uptime_offset(args ? args : "boot");
     init_uptime_tracking();
 
@@ -3206,7 +3186,7 @@ __attribute__((used)) static long spoof_init(const char *args, const char *event
 
     HK_BIT(HB_OPENAT, hook_syscalln(__NR_openat, 4, before_openat, after_openat, NULL));
 #ifdef __NR_openat2
-    HK_BIT(HB_OPENAT2, hook_syscalln(__NR_openat2, 4, before_openat2, after_openat2, NULL));
+    HK_BIT_OPT(HB_OPENAT2, hook_syscalln(__NR_openat2, 4, before_openat2, after_openat2, NULL));
 #endif
     HK_BIT(HB_READ, hook_syscalln(__NR_read, 3, before_read, after_read, NULL));
 #ifdef KPM_NR_PREAD
@@ -3234,13 +3214,13 @@ __attribute__((used)) static long spoof_init(const char *args, const char *event
     HK_BIT(HB_CLOCK_GETTIME, hook_syscalln(__NR_clock_gettime, 2, before_clock_gettime, after_clock_gettime, NULL));
 #endif
 #ifdef __NR_clock_gettime64
-    HK_BIT(HB_CLOCK_GETTIME64, hook_syscalln(__NR_clock_gettime64, 2, before_clock_gettime64, after_clock_gettime64, NULL));
+    HK_BIT_OPT(HB_CLOCK_GETTIME64, hook_syscalln(__NR_clock_gettime64, 2, before_clock_gettime64, after_clock_gettime64, NULL));
 #endif
 #ifdef __NR_sysinfo
     HK_BIT(HB_SYSINFO, hook_syscalln(__NR_sysinfo, 1, before_sysinfo, after_sysinfo, NULL));
 #endif
 #ifdef __NR_faccessat2
-    HK_BIT(HB_FACCESSAT2, hook_syscalln(__NR_faccessat2, 4, before_faccessat2, NULL, NULL));
+    HK_BIT_OPT(HB_FACCESSAT2, hook_syscalln(__NR_faccessat2, 4, before_faccessat2, NULL, NULL));
 #endif
 #ifdef KPM_NR_FSTATAT
     HK_BIT(HB_FSTATAT, hook_syscalln(KPM_NR_FSTATAT, 4, before_fstatat, after_fstatat, NULL));
@@ -3249,7 +3229,7 @@ __attribute__((used)) static long spoof_init(const char *args, const char *event
     HK_BIT(HB_READLINKAT, hook_syscalln(__NR_readlinkat, 4, before_readlinkat, NULL, NULL));
 #endif
 
-    /* optional hooks — cek statx=1 fstat=1 lewat cmd version */
+    /* optional hooks */
 #ifdef __NR_chdir
     HK_BIT_OPT(HB_CHDIR, hook_syscalln(__NR_chdir, 1, before_chdir, NULL, NULL));
 #endif
