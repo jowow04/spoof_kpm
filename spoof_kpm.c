@@ -6,7 +6,7 @@
 #include <linux/uaccess.h>
 #include <uapi/asm-generic/unistd.h>
 
-/* Paksa call eksternal memakai 64-bit movz/movk + blr (hindari R_AARCH64_CALL26 ±128MB) */
+/* Paksa call eksternal memakai 64-bit movz/movk + blr (hindari R_AARCH64_CALL26 +-128MB) */
 #define KPM_LONG_CALL(fn) ({ \
     __typeof__(&(fn)) _kpm_fp = &(fn); \
     __asm__("" : "+r"(_kpm_fp)); \
@@ -19,10 +19,10 @@
 #define compat_copy_to_user(...)      (KPM_LONG_CALL(compat_copy_to_user)(__VA_ARGS__))
 #define compat_strncpy_from_user(...) (KPM_LONG_CALL(compat_strncpy_from_user)(__VA_ARGS__))
 
-#define SPOOF_VERSION "2.1.12b"
+#define SPOOF_VERSION "2.1.12c"
 
 KPM_NAME("kpm-spoofer");
-KPM_VERSION("2.1.12b");
+KPM_VERSION("2.1.12c");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("user");
 KPM_DESCRIPTION("System and hardware spoofer");
@@ -1717,14 +1717,15 @@ static int is_trackable_parent_dir(const char *p)
 static void classify_open(const char *kfilename, int app, int flags, int *kind_out)
 {
     *kind_out = 0;
+    if (!app) return;
 
-    if (app && is_hidden_for_app(kfilename)) {
+    if (is_hidden_for_app(kfilename)) {
         *kind_out = -2;
         return;
     }
-    if (app && ((my_strncmp(kfilename, "/proc/", 6) == 0 &&
+    if ((my_strncmp(kfilename, "/proc/", 6) == 0 &&
         (my_strend(kfilename, "/mounts") || my_strend(kfilename, "/mountinfo"))) ||
-        my_streq(kfilename, "mounts") || my_streq(kfilename, "mountinfo"))) {
+        my_streq(kfilename, "mounts") || my_streq(kfilename, "mountinfo")) {
         *kind_out = 7; return;
     }
     if (my_streq(kfilename, "/proc/version"))                        *kind_out = 2;
@@ -1732,7 +1733,7 @@ static void classify_open(const char *kfilename, int app, int flags, int *kind_o
     else if (my_streq(kfilename, "/sys/devices/soc0/machine"))       *kind_out = 4;
     else if (my_streq(kfilename, "/sys/devices/soc0/soc_id"))        *kind_out = 5;
     else if (my_streq(kfilename, "/proc/cpuinfo"))                   *kind_out = 6;
-    else if (app && my_streq(kfilename, "/proc/uptime"))             *kind_out = 8;
+    else if (my_streq(kfilename, "/proc/uptime"))                    *kind_out = 8;
     else if (is_build_prop_path(kfilename))                          *kind_out = 1;
     else if (kfilename[0] != '/') {
         if (my_streq(kfilename, "build.prop"))                                           *kind_out = 1;
@@ -1741,31 +1742,31 @@ static void classify_open(const char *kfilename, int app, int flags, int *kind_o
         else if (my_streq(kfilename, "soc0/machine") || my_strend(kfilename, "/soc0/machine"))   *kind_out = 4;
         else if (my_streq(kfilename, "soc_id") || my_strend(kfilename, "/soc_id"))       *kind_out = 5;
         else if (my_streq(kfilename, "cpuinfo") || my_strend(kfilename, "/cpuinfo"))     *kind_out = 6;
-        else if (app && (my_streq(kfilename, "uptime") || my_strend(kfilename, "/uptime"))) *kind_out = 8;
+        else if (my_streq(kfilename, "uptime") || my_strend(kfilename, "/uptime"))       *kind_out = 8;
     }
     if (*kind_out != 0) return;
 
-    if (app && my_streq_dir(kfilename, "/data"))                *kind_out = 11;
-    else if (app && (my_streq_dir(kfilename, "/sdcard") ||
-                     my_streq_dir(kfilename, "/storage/emulated/0") ||
-                     my_streq_dir(kfilename, "/data/local/tmp")))    *kind_out = 12;
-    else if (app && (my_streq_dir(kfilename, "/system/bin") ||
-                     my_streq_dir(kfilename, "/system/xbin") ||
-                     my_streq_dir(kfilename, "/vendor/bin")))       *kind_out = 13;
-    else if (app && READ_ONCE_INT(g_block_vendor_camera) &&
+    if (my_streq_dir(kfilename, "/data"))                *kind_out = 11;
+    else if (my_streq_dir(kfilename, "/sdcard") ||
+             my_streq_dir(kfilename, "/storage/emulated/0") ||
+             my_streq_dir(kfilename, "/data/local/tmp"))    *kind_out = 12;
+    else if (my_streq_dir(kfilename, "/system/bin") ||
+             my_streq_dir(kfilename, "/system/xbin") ||
+             my_streq_dir(kfilename, "/vendor/bin"))       *kind_out = 13;
+    else if (READ_ONCE_INT(g_block_vendor_camera) &&
              my_streq_dir(kfilename, "/vendor/etc"))                 *kind_out = 14;
-    else if (app && (my_streq_dir(kfilename, "/system") ||
-                     my_streq_dir(kfilename, "/vendor") ||
-                     my_streq_dir(kfilename, "/product") ||
-                     my_streq_dir(kfilename, "/system_ext") ||
-                     my_streq_dir(kfilename, "/odm") ||
-                     my_streq_dir(kfilename, "/oem") ||
-                     my_streq(kfilename, "/") ||
-                     my_streq_dir(kfilename, "/proc") ||
-                     my_streq_dir(kfilename, "/sys") ||
-                     my_streq_dir(kfilename, "/sbin") ||
-                     my_streq_dir(kfilename, "/dev")))               *kind_out = 15;
-    else if (is_trackable_parent_dir(kfilename) || (app && (flags & KPM_O_DIRECTORY)))
+    else if (my_streq_dir(kfilename, "/system") ||
+             my_streq_dir(kfilename, "/vendor") ||
+             my_streq_dir(kfilename, "/product") ||
+             my_streq_dir(kfilename, "/system_ext") ||
+             my_streq_dir(kfilename, "/odm") ||
+             my_streq_dir(kfilename, "/oem") ||
+             my_streq(kfilename, "/") ||
+             my_streq_dir(kfilename, "/proc") ||
+             my_streq_dir(kfilename, "/sys") ||
+             my_streq_dir(kfilename, "/sbin") ||
+             my_streq_dir(kfilename, "/dev"))               *kind_out = 15;
+    else if (is_trackable_parent_dir(kfilename) || (flags & KPM_O_DIRECTORY))
         *kind_out = 16;
 }
 
@@ -1774,29 +1775,26 @@ __attribute__((used)) static void before_openat(hook_fargs4_t *args, void *udata
     int dirfd, flags;
     const char __user *filename;
     char kfilename[4096];
-    int app, kind;
+    int kind;
     long plen;
 
     args->local.data0 = 0;
-    if (!READ_ONCE_INT(g_enabled)) return;
+    if (!READ_ONCE_INT(g_enabled) || !is_uid_app()) return;
 
     dirfd = (int)syscall_argn(args, 0);
     filename = (const char __user *)syscall_argn(args, 1);
     flags = (int)syscall_argn(args, 2);
-    app = is_uid_app();
 
     plen = read_user_path_raw_len(filename, kfilename, sizeof(kfilename));
     if (plen == -1) {
-        if (app) {
-            args->skip_origin = 1;
-            args->ret = -36;
-            args->local.data0 = 0;
-        }
+        args->skip_origin = 1;
+        args->ret = -36;
+        args->local.data0 = 0;
         return;
     }
     if (plen <= 0) return;
 
-    if (app && kfilename[0] != '/' && path_contains_suspicious_component(kfilename)) {
+    if (kfilename[0] != '/' && path_contains_suspicious_component(kfilename)) {
         args->skip_origin = 1;
         args->ret = -2;
         args->local.data0 = 0;
@@ -1806,14 +1804,12 @@ __attribute__((used)) static void before_openat(hook_fargs4_t *args, void *udata
     if (kfilename[0] != '/') {
         int r = resolve_path_inplace(dirfd, kfilename, sizeof(kfilename));
         if (r < 0) {
-            if (app) {
-                args->skip_origin = 1;
-                args->ret = -36;
-                args->local.data0 = 0;
-            }
+            args->skip_origin = 1;
+            args->ret = -36;
+            args->local.data0 = 0;
             return;
         } else if (r == 0) {
-            if (app && is_relative_sensitive_basename(kfilename)) {
+            if (is_relative_sensitive_basename(kfilename)) {
                 args->skip_origin = 1;
                 args->ret = -2;
                 args->local.data0 = 0;
@@ -1823,7 +1819,7 @@ __attribute__((used)) static void before_openat(hook_fargs4_t *args, void *udata
     }
 
     normalize_path(kfilename, sizeof(kfilename));
-    classify_open(kfilename, app, flags, &kind);
+    classify_open(kfilename, 1, flags, &kind);
     args->local.data0 = (long)kind;
 
     if (kind < 0) {
@@ -1837,6 +1833,7 @@ __attribute__((used)) static void after_openat(hook_fargs4_t *args, void *udata 
 {
     long fd = (long)args->ret;
     int kind = (int)args->local.data0;
+    if (!READ_ONCE_INT(g_enabled) || !is_uid_app()) return;
     if (fd >= 0) {
         if (kind > 0) {
             int dirfd;
@@ -1871,27 +1868,24 @@ __attribute__((used)) static void before_openat2(hook_fargs4_t *args, void *udat
     int dirfd;
     const char __user *filename;
     char kfilename[4096];
-    int app, kind;
+    int kind;
     long plen;
 
     args->local.data0 = 0;
-    if (!READ_ONCE_INT(g_enabled)) return;
+    if (!READ_ONCE_INT(g_enabled) || !is_uid_app()) return;
 
     dirfd = (int)syscall_argn(args, 0);
     filename = (const char __user *)syscall_argn(args, 1);
-    app = is_uid_app();
 
     plen = read_user_path_raw_len(filename, kfilename, sizeof(kfilename));
     if (plen == -1) {
-        if (app) {
-            args->skip_origin = 1;
-            args->ret = -36;
-        }
+        args->skip_origin = 1;
+        args->ret = -36;
         return;
     }
     if (plen <= 0) return;
 
-    if (app && kfilename[0] != '/' && path_contains_suspicious_component(kfilename)) {
+    if (kfilename[0] != '/' && path_contains_suspicious_component(kfilename)) {
         args->skip_origin = 1;
         args->ret = -2;
         return;
@@ -1900,13 +1894,11 @@ __attribute__((used)) static void before_openat2(hook_fargs4_t *args, void *udat
     if (kfilename[0] != '/') {
         int r = resolve_path_inplace(dirfd, kfilename, sizeof(kfilename));
         if (r < 0) {
-            if (app) {
-                args->skip_origin = 1;
-                args->ret = -36;
-            }
+            args->skip_origin = 1;
+            args->ret = -36;
             return;
         } else if (r == 0) {
-            if (app && is_relative_sensitive_basename(kfilename)) {
+            if (is_relative_sensitive_basename(kfilename)) {
                 args->skip_origin = 1;
                 args->ret = -2;
                 return;
@@ -1915,7 +1907,7 @@ __attribute__((used)) static void before_openat2(hook_fargs4_t *args, void *udat
     }
 
     normalize_path(kfilename, sizeof(kfilename));
-    classify_open(kfilename, app, 0, &kind);
+    classify_open(kfilename, 1, 0, &kind);
     args->local.data0 = (long)kind;
 
     if (kind < 0) {
@@ -1954,7 +1946,7 @@ __attribute__((used)) static void before_read(hook_fargs3_t *args, void *udata _
     char __user *buf;
     long copied;
 
-    if (fd < 0 || !READ_ONCE_INT(g_enabled)) return;
+    if (fd < 0 || !READ_ONCE_INT(g_enabled) || !is_uid_app()) return;
     if (!track_get(TRACK_OWNER_ID(), fd, &kind, &off)) return;
     if (kind == 7 || kind >= 11) return;
 
@@ -2024,7 +2016,7 @@ __attribute__((used)) static void after_read(hook_fargs3_t *args, void *udata __
     long ret;
     char __user *buf;
 
-    if (fd < 0 || !READ_ONCE_INT(g_enabled)) return;
+    if (fd < 0 || !READ_ONCE_INT(g_enabled) || !is_uid_app()) return;
     if (!track_get(TRACK_OWNER_ID(), fd, &kind, &off)) return;
 
     ret = (long)args->ret;
@@ -2051,7 +2043,7 @@ __attribute__((used)) static void before_pread(hook_fargs4_t *args, void *udata 
     char __user *buf;
     long copied;
 
-    if (fd < 0 || !READ_ONCE_INT(g_enabled)) return;
+    if (fd < 0 || !READ_ONCE_INT(g_enabled) || !is_uid_app()) return;
     if (!track_get(TRACK_OWNER_ID(), fd, &kind, NULL)) return;
     if (kind == 7 || kind >= 11) return;
 
@@ -2117,7 +2109,7 @@ __attribute__((used)) static void after_pread(hook_fargs4_t *args, void *udata _
     long ret;
     char __user *buf;
 
-    if (fd < 0 || !READ_ONCE_INT(g_enabled)) return;
+    if (fd < 0 || !READ_ONCE_INT(g_enabled) || !is_uid_app()) return;
     if (!track_get(TRACK_OWNER_ID(), fd, &kind, NULL)) return;
 
     ret = (long)args->ret;
@@ -2146,7 +2138,7 @@ __attribute__((used)) static void before_lseek(hook_fargs3_t *args, void *udata 
     const char *src;
     long new_off;
 
-    if (fd < 0 || !READ_ONCE_INT(g_enabled)) return;
+    if (fd < 0 || !READ_ONCE_INT(g_enabled) || !is_uid_app()) return;
     if (!track_get(TRACK_OWNER_ID(), fd, &kind, &cur_off)) return;
 
     if (kind == 7 || kind == 8) {
@@ -2591,7 +2583,7 @@ __attribute__((used)) static void after_sysinfo(hook_fargs1_t *args, void *udata
 __attribute__((used)) static void before_close(hook_fargs1_t *args, void *udata __attribute__((unused)))
 {
     int fd = (int)syscall_argn(args, 0);
-    if (fd >= 0) {
+    if (fd >= 0 && is_uid_app()) {
         track_remove(TRACK_OWNER_ID(), fd);
     }
 }
@@ -2604,7 +2596,7 @@ __attribute__((used)) static void after_uname(hook_fargs1_t *args, void *udata _
     char buf[65];
     size_t i, len;
 
-    if (!READ_ONCE_INT(g_enabled)) return;
+    if (!READ_ONCE_INT(g_enabled) || !is_uid_app()) return;
     ret = (long)args->ret;
     name = (struct my_utsname __user *)syscall_argn(args, 0);
     if (ret != 0 || !name) return;
@@ -2721,7 +2713,7 @@ __attribute__((used)) static void after_fstatat(hook_fargs4_t *args, void *udata
     int have_size = 0;
     long plen;
 
-    if (!READ_ONCE_INT(g_enabled)) return;
+    if (!READ_ONCE_INT(g_enabled) || !is_uid_app()) return;
     if ((long)args->ret != 0) return;
     if (is_compat_task_guard()) return;
 
@@ -2742,7 +2734,7 @@ __attribute__((used)) static void after_fstatat(hook_fargs4_t *args, void *udata
             if (r < 0) return;
         }
         normalize_path(kfilename, sizeof(kfilename));
-        classify_open(kfilename, is_uid_app(), 0, &kind);
+        classify_open(kfilename, 1, 0, &kind);
     }
     if (!(kind >= 1 && kind <= 8)) return;
 
@@ -2784,13 +2776,13 @@ __attribute__((used)) static void after_fstatat(hook_fargs4_t *args, void *udata
 #ifdef __NR_statx
 __attribute__((used)) static void before_statx(hook_fargs5_t *args, void *udata __attribute__((unused)))
 {
-    int dirfd, flags, app, kind = 0;
+    int dirfd, flags, kind = 0;
     const char __user *filename;
     char kfilename[4096];
     long plen;
 
     args->local.data0 = 0;
-    if (!READ_ONCE_INT(g_enabled)) return;
+    if (!READ_ONCE_INT(g_enabled) || !is_uid_app()) return;
 
     dirfd    = (int)syscall_argn(args, 0);
     filename = (const char __user *)syscall_argn(args, 1);
@@ -2803,18 +2795,15 @@ __attribute__((used)) static void before_statx(hook_fargs5_t *args, void *udata 
         return;
     }
 
-    app = is_uid_app();
     plen = read_user_path_raw_len(filename, kfilename, sizeof(kfilename));
     if (plen == -1) {
-        if (app) {
-            args->skip_origin = 1;
-            args->ret = -36;
-        }
+        args->skip_origin = 1;
+        args->ret = -36;
         return;
     }
     if (plen <= 0) return;
 
-    if (app && kfilename[0] != '/' && path_contains_suspicious_component(kfilename)) {
+    if (kfilename[0] != '/' && path_contains_suspicious_component(kfilename)) {
         args->skip_origin = 1;
         args->ret = -2;
         return;
@@ -2823,13 +2812,11 @@ __attribute__((used)) static void before_statx(hook_fargs5_t *args, void *udata 
     if (kfilename[0] != '/') {
         int r = resolve_path_inplace(dirfd, kfilename, sizeof(kfilename));
         if (r < 0) {
-            if (app) {
-                args->skip_origin = 1;
-                args->ret = -36;
-            }
+            args->skip_origin = 1;
+            args->ret = -36;
             return;
         } else if (r == 0) {
-            if (app && is_relative_sensitive_basename(kfilename)) {
+            if (is_relative_sensitive_basename(kfilename)) {
                 args->skip_origin = 1;
                 args->ret = -2;
                 return;
@@ -2838,13 +2825,13 @@ __attribute__((used)) static void before_statx(hook_fargs5_t *args, void *udata 
     }
 
     normalize_path(kfilename, sizeof(kfilename));
-    if (app && is_hidden_for_app(kfilename)) {
+    if (is_hidden_for_app(kfilename)) {
         args->skip_origin = 1;
         args->ret = -2;
         args->local.data0 = 0;
         return;
     }
-    classify_open(kfilename, app, 0, &kind);
+    classify_open(kfilename, 1, 0, &kind);
     if (kind > 0) args->local.data0 = (long)kind;
 }
 
@@ -2859,7 +2846,7 @@ __attribute__((used)) static void after_statx(hook_fargs5_t *args, void *udata _
     size_t slen = 0, fake_size = 0;
     int have_size = 0;
 
-    if (!READ_ONCE_INT(g_enabled)) return;
+    if (!READ_ONCE_INT(g_enabled) || !is_uid_app()) return;
     if ((long)args->ret != 0) return;
     if (!(kind >= 1 && kind <= 8)) return;
 
@@ -2911,7 +2898,7 @@ __attribute__((used)) static void after_fstat(hook_fargs2_t *args, void *udata _
     size_t slen = 0, fake_size = 0;
     int have_size = 0;
 
-    if (!READ_ONCE_INT(g_enabled)) return;
+    if (!READ_ONCE_INT(g_enabled) || !is_uid_app()) return;
     if ((long)args->ret != 0) return;
     if (is_compat_task_guard()) return;
 
