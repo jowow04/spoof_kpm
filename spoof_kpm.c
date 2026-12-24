@@ -6,6 +6,19 @@
 #include <linux/uaccess.h>
 #include <uapi/asm-generic/unistd.h>
 
+/* Paksa call eksternal memakai 64-bit movz/movk + blr (hindari R_AARCH64_CALL26 ±128MB) */
+#define KPM_LONG_CALL(fn) ({ \
+    __typeof__(&(fn)) _kpm_fp = &(fn); \
+    __asm__("" : "+r"(_kpm_fp)); \
+    _kpm_fp; \
+})
+
+#define current_uid()                 (KPM_LONG_CALL(current_uid)())
+#define hook_syscalln(...)            (KPM_LONG_CALL(hook_syscalln)(__VA_ARGS__))
+#define unhook_syscalln(...)          (KPM_LONG_CALL(unhook_syscalln)(__VA_ARGS__))
+#define compat_copy_to_user(...)      (KPM_LONG_CALL(compat_copy_to_user)(__VA_ARGS__))
+#define compat_strncpy_from_user(...) (KPM_LONG_CALL(compat_strncpy_from_user)(__VA_ARGS__))
+
 #define SPOOF_VERSION "2.1.12b"
 
 KPM_NAME("kpm-spoofer");
