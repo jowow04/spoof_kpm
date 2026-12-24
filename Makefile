@@ -1,4 +1,11 @@
-KP_DIR ?= ../KernelPatch
+ifndef KP_DIR
+  ifneq ($(wildcard KernelPatch/kernel/include/kpmodule.h),)
+    KP_DIR := KernelPatch
+  else
+    KP_DIR := ../KernelPatch
+  endif
+endif
+
 TARGET_COMPILE ?= aarch64-linux-gnu-
 
 CC := $(TARGET_COMPILE)gcc
