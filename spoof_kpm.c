@@ -589,7 +589,7 @@ static int is_uid_app(void)
 // ==========================================
 extern unsigned long long ktime_get_seconds(void) __attribute__((weak));
 
-static unsigned long long (*g_ktime_fn)(void) = NULL;
+static unsigned long long (* volatile g_ktime_fn)(void) = NULL;
 
 static inline void cpu_relax_yield(void)
 {
